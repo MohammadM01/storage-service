@@ -1,0 +1,494 @@
+# Low-Level Design (LLD) — OBSTRIX
+
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 04**)
+> **Inputs:** [Requirements](01-requirements.md) · [Capacity Estimation](02-capacity-estimation.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Reliability & Deployment](hld/05-reliability-deployment.md) · [Database Design](04-database-design.md)
+> **Scope:** Java 21 / Spring Boot 4 package layout, class responsibilities, module boundaries, segregated storage ports, OOP/SOLID application, transaction boundaries, Phase 3 advanced file validation (**[Section 12](#12-obstrix-phase-3--advanced-file-validation-commonvalidation)**), and Phase 04 ClamAV malware scanning & quarantine (**[Section 13](#13-obstrix-phase-04--malware-scanning--quarantine-comobjectstoragescanning)**).
+
+**Contents:** [1. Package Structure](#1-java-project-structure) · [2. Class Responsibilities](#2-class-responsibility-design) · [3. Module Boundaries](#3-module-boundaries) · [4. Storage Abstraction](#4-storage-abstraction) · [5. OOP](#5-object-oriented-programming) · [6. SOLID](#6-solid-principles) · [7. Design Patterns](#7-design-patterns) · [8. Transaction Boundaries](#8-transaction-boundaries) · [9. UML Class Diagrams](#9-uml-class-diagrams) · [10. Implementation Roadmap](#10-implementation-roadmap) · [11. Validation & Risks](#11-validation-summary-and-limitations) · [12. Phase 3 Validation](#12-obstrix-phase-3--advanced-file-validation-commonvalidation) · [13. Phase 04 Scanning](#13-obstrix-phase-04--malware-scanning--quarantine-comobjectstoragescanning)
+
+---
+
+## 1. Java Project Structure
+
+### Package-by-Feature vs. Package-by-Layer
+
+A **package-by-layer** layout groups every controller, service, entity, and repository into global horizontal packages (`controllers/`, `services/`, `repositories/`). That forces developers to jump across four distant packages to trace one feature, encourages accidental cross-module repository imports, and makes Java `package-private` visibility useless because every class must be `public` to reach other layers.
+
+We choose **package-by-feature** aligned one-to-one with the seven approved HLD modules. Each module keeps its controllers, application services, entities, repositories, validators, and background handlers together. Internal collaborators can stay `package-private`, leaving only each module's intentional service facade and DTOs/records `public`. This enforces modular-monolith boundaries using plain Java compiler visibility without adding Spring Modulith or extra frameworks.
+
+### Proposed Backend Package Layout *(Documentation Only — Not Created)*
+
+```text
+backend/
+└── src/
+    ├── main/java/com/objectstorage/
+    │   ├── ObjectStorageApplication.java
+    │   ├── RegistrationController.java   (Routes POST /api/v1/auth/register to coordinator)
+    │   ├── RegistrationCoordinator.java  (Single-tx orchestration: identity + quota init)
+    │   ├── common/
+    │   │   ├── config/          (Clock, security/Jackson/async/Actuator config)
+    │   │   ├── exception/       (AppException hierarchy, GlobalExceptionHandler)
+    │   │   ├── web/             (CorrelationIdFilter, error response envelope)
+    │   │   └── validation/      (FilenameSanitizer, ContentTypeValidator)
+    │   ├── storage/             (Storage Integration — no DB tables)
+    │   │   ├── ObjectStoragePort.java
+    │   │   ├── MultipartStoragePort.java
+    │   │   ├── StorageUrlSigner.java
+    │   │   ├── model/           (ObjectHandle, StorageResult, StorageOutcome, part records)
+    │   │   └── s3/              (S3StorageAdapter, S3UrlSignerAdapter, S3ErrorClassifier, S3Properties)
+    │   ├── job/                 (Background Job Infrastructure — no domain logic)
+    │   │   ├── JobType.java
+    │   │   ├── JobHandler.java
+    │   │   ├── JobSchedulerService.java
+    │   │   ├── JobWorkerRunner.java
+    │   │   ├── BackgroundJobEntity.java
+    │   │   └── BackgroundJobRepository.java
+    │   ├── identity/            (Identity & Access)
+    │   │   ├── AuthController.java, AccountController.java
+    │   │   ├── AuthService.java, AccountLifecycleService.java, AccountPurgeJobHandler.java
+    │   │   ├── UserEntity.java, RecoveryTokenEntity.java
+    │   │   ├── UserRepository.java, RecoveryTokenRepository.java
+    │   │   ├── SecurityConfig.java, LoginRateLimiter.java
+    │   │   └── dto/
+    │   ├── quota/               (Quota Management)
+    │   │   ├── QuotaController.java, QuotaService.java
+    │   │   ├── StorageQuotaEntity.java, QuotaReservationEntity.java
+    │   │   ├── StorageQuotaRepository.java, QuotaReservationRepository.java
+    │   │   └── dto/
+    │   ├── file/                (File & Version Management)
+    │   │   ├── FileController.java, FileService.java, FileDownloadService.java
+    │   │   ├── VersionService.java, RecycleBinService.java
+    │   │   ├── ObjectCleanupJobHandler.java, TrashExpiryJobHandler.java
+    │   │   ├── FileEntity.java, FileVersionEntity.java
+    │   │   ├── FileRepository.java, FileVersionRepository.java
+    │   │   └── dto/
+    │   ├── upload/              (Upload Management)
+    │   │   ├── UploadController.java, SimpleUploadService.java
+    │   │   ├── MultipartUploadService.java, UploadRecoveryService.java
+    │   │   ├── UploadSessionEntity.java, UploadPartEntity.java
+    │   │   ├── UploadSessionRepository.java, UploadPartRepository.java
+    │   │   ├── LimitedDigestInputStream.java, UploadVerificationJobHandler.java
+    │   │   ├── UploadExpiryJobHandler.java, OrphanReconciliationJobHandler.java
+    │   │   └── dto/
+    │   └── sharing/             (Sharing)
+    │       ├── ShareController.java, PublicShareController.java
+    │       ├── ShareService.java, ShareRevocationJobHandler.java
+    │       ├── ShareLinkEntity.java, ShareLinkRepository.java
+    │       └── dto/
+    └── main/resources/
+        ├── application.yml
+        └── db/migration/        (Planned V1–V5 Flyway scripts — not created yet)
+```
+
+Empty speculative sub-packages (such as `events/`, `mappers/`, `helpers/`, or `domain/services/`) are intentionally omitted. Introduce sub-packages only when a module's file count genuinely warrants separation.
+
+---
+
+## 2. Class Responsibility Design
+
+We deliberately avoid generating a one-to-one interface for every service class. Concrete Spring services (`FileService`, `QuotaService`, `AuthService`) are clear, mockable with Mockito, and have only one implementation. Interfaces are reserved for true substitution or plugin boundaries: storage ports, `JobHandler`, and (later) an email-sender port once `RD-02` selects a provider.
+
+| Class / Interface | Module | Phase | Primary Responsibility | Key Methods | Direct Dependencies |
+| --- | --- | --- | --- | --- | --- |
+| `FilenameSanitizer` / `ContentTypeValidator` | `common` | MVP | Strip path/control chars; verify magic bytes against `10`-type allow-list | `sanitize(raw)`, `validate(headerBytes, ext)` | *None* |
+| `GlobalExceptionHandler` | `common` | MVP | Map `AppException` hierarchy to safe, uniform error responses (no stack/key leaks) | `handleAppException(...)`, `handleUnexpected(...)` | *None* |
+| `ObjectStoragePort` | `storage` | MVP | Segregated port for object CRUD, inspection, and streaming reads | `putObject`, `getObject`, `headObject`, `copyObject`, `deleteObject` | *None* |
+| `MultipartStoragePort` | `storage` | Phase 2 | Segregated port for multipart lifecycle calls | `createMultipart`, `uploadPart`, `listParts`, `completeMultipart`, `abortMultipart` | *None* |
+| `StorageUrlSigner` | `storage` | Phase 3+ | Local SigV4 URL generation (zero storage RPC) | `presignGet`, `presignUploadPart` | *None* |
+| `S3StorageAdapter` | `storage` | MVP / P2 | Implements `ObjectStoragePort` + `MultipartStoragePort` via AWS SDK v2 `S3Client` | Port methods; resource wrapping | `S3Client`, `S3ErrorClassifier`, `S3Properties` |
+| `S3UrlSignerAdapter` | `storage` | Phase 3+ | Implements `StorageUrlSigner` via `S3Presigner` (public HTTPS endpoint) | `presignGet`, `presignUploadPart` | `S3Presigner`, `S3Properties` |
+| `S3ErrorClassifier` | `storage` | MVP | Translates SDK/IO exceptions into `7`-outcome `RD-05` taxonomy + retry hints | `classify(Throwable)` | *None* |
+| `JobHandler` *(interface)* | `job` | MVP | Plugin contract implemented by each business module's durable handlers | `supportedType()`, `execute(job)` | *None* |
+| `JobSchedulerService` | `job` | MVP | Persists durable job rows inside the caller's existing local DB transaction | `enqueue(type, targetType, targetId, payload, runAt)` | `BackgroundJobRepository`, `Clock` |
+| `JobWorkerRunner` | `job` | MVP | Scheduled poller using `FOR UPDATE SKIP LOCKED`, leases, retries, backoff | `pollAndDispatch()`, `claimDueJob()` | `BackgroundJobRepository`, `List<JobHandler>`, `TransactionTemplate` |
+| `RegistrationController` / `RegistrationCoordinator` | *(root app)* | MVP | Orchestrates mandatory `1:1` user + default `2 GiB` quota creation in **one local tx** (no new module, no cycle) | `register(cmd)` | `AuthService`, `QuotaService` |
+| `AuthController` / `AuthService` | `identity` | MVP | User row creation, Argon2id login, session rotation, logout | `createUser`, `login`, `logout`, `requireActiveUser` | `UserRepository`, `PasswordEncoder` |
+| `AccountLifecycleService` | `identity` | Deferred | Account disable, `7d` recovery (`15-min` hashed token), purge enqueue | `requestDeletion`, `requestRecovery`, `confirmRecovery` | `UserRepository`, `RecoveryTokenRepository`, `JobSchedulerService` |
+| `AccountPurgeJobHandler` | `identity` | Deferred | Enqueues downstream purge jobs after `7d` recovery window closes | `execute(job)` | `UserRepository`, `JobSchedulerService` |
+| `QuotaController` / `QuotaService` | `quota` | MVP | Default quota init, pessimistic-lock check/reserve, convert, release, usage summary | `initializeDefaultQuota`, `reserveForUpload`, `reserveForRestore`, `convertToActive`, `releaseOnce`, `moveBucket` | `StorageQuotaRepository`, `QuotaReservationRepository`, `Identity` lookup |
+| `FileController` / `FileService` | `file` | MVP | Active listing, search/sort/page, metadata, duplicate suffixing, creation/finalize | `listActive`, `getMetadata`, `createPendingFile`, `activateFirstVersion`, `resolveDisplayName` | `FileRepository`, `FileVersionRepository`, `QuotaService`, `JobSchedulerService` |
+| `FileDownloadService` | `file` | MVP | Authz check (DB released first) + streamed download (`P3+`: pre-signed GET) | `openDownloadStream`, `issuePresignedDownload` *(P3+)* | `FileRepository`, `FileVersionRepository`, `ObjectStoragePort`, `StorageUrlSigner` *(P3+)* |
+| `VersionService` | `file` | Phase 2 | `V1`–`V6` new version promotion, restore-as-new-version, oldest-version pruning | `promoteNewVersion`, `restoreVersion`, `pruneExcessVersions` | `FileRepository`, `FileVersionRepository`, `QuotaService`, `ObjectStoragePort`, `JobSchedulerService` |
+| `RecycleBinService` | `file` | Phase 2 | `7d` soft delete, restore with suffix check, manual permanent delete | `softDelete`, `restoreFromTrash`, `permanentlyDelete` | `FileRepository`, `FileVersionRepository`, `JobSchedulerService` |
+| `ObjectCleanupJobHandler` | `file` | MVP | Enforces `6`-point pre-delete gate, calls storage delete, releases quota once | `execute(job)` | `FileVersionRepository`, `ObjectStoragePort`, `QuotaService` |
+| `TrashExpiryJobHandler` | `file` | Phase 2 | Transitions expired `SOFT_DELETED` files to `PENDING_PURGE` + enqueues deletes | `execute(job)` | `FileRepository`, `RecycleBinService` |
+| `UploadController` | `upload` | MVP / P2 | Simple upload endpoint (`≤100 MiB`); multipart init/part/resume/complete/cancel | `uploadSimple`, `initiateMultipart`, `uploadPart`, `complete` | `SimpleUploadService`, `MultipartUploadService` |
+| `SimpleUploadService` | `upload` | MVP | `3`-phase proxied simple upload (Tx #1 → stream + SHA-256 → conditional Tx #2) | `upload(cmd, inputStream)` | `UploadSessionRepository`, `FileService`, `QuotaService`, `ObjectStoragePort`, `JobSchedulerService` |
+| `LimitedDigestInputStream` | `upload` | MVP | Streaming wrapper enforcing exact byte cap, sniffing header bytes, computing SHA-256 | `read(...)`, `bytesRead()`, `sha256Hex()`, `headerSnapshot()` | *None* |
+| `MultipartUploadService` | `upload` | Phase 2 / P3+ | Initiation, proxied/direct parts, resume via `ListParts`, `8`-point manifest complete | `initiate`, `uploadPart`, `resume`, `complete`, `cancel` | `UploadSessionRepository`, `UploadPartRepository`, `MultipartStoragePort`, `QuotaService`, `FileService`, `StorageUrlSigner` *(P3+)* |
+| `UploadVerificationJobHandler` | `upload` | Phase 3+ | Streams direct uploads from storage (max `2` concurrent, `10-min` timeout) to verify SHA-256 | `execute(job)` | `UploadSessionRepository`, `ObjectStoragePort`, `FileService`, `QuotaService`, `JobSchedulerService` |
+| `UploadRecoveryService` / `Expiry` / `Orphan` Handlers | `upload` | Phase 2 | Lease-expired recovery, `24h` abort cleanup, late-write orphan sweeps | `recoverStale`, `expireIdle`, `sweepOrphans` | `UploadSessionRepository`, `ObjectStoragePort`, `MultipartStoragePort`, `QuotaService` |
+| `ShareController` / `PublicShareController` / `ShareService` | `sharing` | Phase 2 | Create/revoke SHA-256-hashed links (`1h`/`24h`/`7d`); anon rate-limited download | `createLink`, `revokeLink`, `resolveAndDownload` | `ShareLinkRepository`, `FileService`, `FileDownloadService`, `ObjectStoragePort` |
+| `ShareRevocationJobHandler` | `sharing` | Phase 2 | Bulk-revokes links asynchronously on account deletion or version pruning | `execute(job)` | `ShareLinkRepository` |
+
+> **Registration coordination (`1:1` mandatory quota):** The database model requires every `users` row to have a matching `storage_quotas` row (`2 GiB` default). Rather than lazy initialization, async quota creation, or an `identity → quota` dependency cycle, `RegistrationCoordinator` sits at the root application package (`com.objectstorage`) alongside a thin `RegistrationController` and calls `AuthService.createUser(...)` plus `QuotaService.initializeDefaultQuota(...)` inside **one local PostgreSQL transaction**. Both modules stay decoupled and no new business module is introduced.
+
+---
+
+## 3. Module Boundaries
+
+Module boundaries follow the strict acyclic DAG approved in [HLD Part 01](03-hld.md#module-dependency-diagram-strict-acyclic-dag):
+
+| Module | Public Entry Points | Internal (`package-private`) | Allowed Dependencies | Forbidden Dependencies | Transaction Owner For |
+| --- | --- | --- | --- | --- | --- |
+| **`storage`** | `ObjectStoragePort`, `MultipartStoragePort`, `StorageUrlSigner`, `model/*` | `S3StorageAdapter`, `S3UrlSignerAdapter`, `S3ErrorClassifier`, `S3Properties` | *None* | All business modules, DB/JPA | *None* (stateless I/O) |
+| **`job`** | `JobSchedulerService`, `JobHandler`, `JobType` | `JobWorkerRunner`, `BackgroundJobEntity`, `BackgroundJobRepository` | *None* | All business modules, `storage` | Job claiming, lease renewal, retry/complete updates |
+| **`identity`** | `AuthService`, `AccountLifecycleService`, user-status queries | `UserEntity`, `RecoveryTokenEntity`, repos, `LoginRateLimiter` | `job` | `quota`, `file`, `upload`, `sharing`, `storage` | User row creation, token consumption, account disable |
+| **`quota`** | `QuotaService`, `QuotaSummary` DTO | `StorageQuotaEntity`, `QuotaReservationEntity`, repos | `identity` | `file`, `upload`, `sharing`, `storage`, `job` | Default quota init, atomic reserve/convert/release/bucket moves |
+| **`file`** | `FileService`, `FileDownloadService`, `VersionService`, `RecycleBinService` | `FileEntity`, `FileVersionEntity`, repos, cleanup/trash handlers | `identity`, `quota`, `storage`, `job` | `upload`, `sharing` | File creation, version swap, soft/perm delete, purge finalize |
+| **`upload`** | `UploadController` DTOs *(leaf module — rarely called directly)* | `UploadSessionEntity`, `UploadPartEntity`, repos, stream/job handlers | `identity`, `quota`, `file`, `storage`, `job` | `sharing` | Upload intent/lease/manifest transitions, upload finalize |
+| **`sharing`** | `ShareService` *(leaf module)* | `ShareLinkEntity`, repo, revocation handler | `identity`, `file`, `storage`, `job` | `quota`, `upload` | Share link create, revoke |
+
+**Cross-module rules:**
+1. **No foreign repository or entity exposure:** Only a module's own services read or mutate its JPA entities and repositories. Cross-module calls pass and return small immutable DTOs/records or UUIDs — never JPA entities (for example, `SimpleUploadService` calls `QuotaService.reserveForUpload(...)` and `FileService.createPendingFile(...)`, receiving a `PendingFileRef` record instead of `FileEntity`). That prevents lazy-loading surprises, accidental dirty-checking writes across module boundaries, and hidden Hibernate coupling.
+2. **No circular references:** Compile-time imports mirror the table above strictly. Normal registration is orchestrated from the root `RegistrationCoordinator` (above all modules) so neither `identity` nor `quota` references the other improperly. When `identity` disables an account, it updates `users` and enqueues durable work via `job`; downstream handlers inside `sharing`, `upload`, and `file` implement `JobHandler` and react asynchronously via Spring's `List<JobHandler>` injection.
+3. **Why plain constructor injection suffices:** Spring resolves all collaborators at startup and fails immediately if a cycle exists. Combined with `package-private` entities and repositories, plain Java compiler visibility enforces modular-monolith boundaries without adopting Spring Modulith or adding extra annotation processors.
+
+---
+
+## 4. Storage Abstraction
+
+The HLD's conceptual `StorageProvider` boundary is intentionally **segregated into three focused ports** rather than one monolithic interface:
+
+1. **`ObjectStoragePort`** (MVP): Core byte operations — `putObject`, `getObject`, `headObject`, `copyObject`, `deleteObject`.
+2. **`MultipartStoragePort`** (Phase 2): Multipart lifecycle — `createMultipart`, `uploadPart`, `listParts`, `completeMultipart`, `abortMultipart`.
+3. **`StorageUrlSigner`** (Phase 3+): Local SigV4 signing — `presignGet`, `presignUploadPart`.
+
+**Why segregate?** `ObjectCleanupJobHandler` and `FileDownloadService` never need multipart methods. More importantly, `S3UrlSignerAdapter` wraps `S3Presigner` (zero network call, distinct public HTTPS endpoint configuration in Phase 3+), whereas `S3StorageAdapter` wraps `S3Client` (pooled HTTP client targeting the internal endpoint). Separating them respects both Interface Segregation and Single Responsibility.
+
+### Conceptual Port Signatures & Contracts *(No Implementation Code)*
+
+| Port & Method | Application Request Model | Return / Result Model | Error & Ownership Semantics |
+| --- | --- | --- | --- |
+| `ObjectStoragePort.putObject` | `PutObjectCommand(key, stream, exactLength, contentType, expectedSha256)` | `StorageResult<PutReceipt(etag, providerChecksum)>` | Throws nothing on expected `RD-05` failures; caller owns closing input stream |
+| `ObjectStoragePort.getObject` | `GetObjectCommand(key)` | `StorageResult<ObjectStreamHandle>` | **`ObjectStreamHandle` implements `AutoCloseable`**; caller *must* close in `try-with-resources` |
+| `ObjectStoragePort.headObject` | `ObjectKey(key)` | `StorageResult<ObjectMetadata(size, etag)>` | Maps verified missing key → `CONFIRMED_ABSENT`; timeout/403 ≠ absent |
+| `ObjectStoragePort.copyObject` | `CopyObjectCommand(sourceKey, destinationKey)` | `StorageResult<PutReceipt>` | Used for version restoration copy without buffering bytes in JVM |
+| `ObjectStoragePort.deleteObject` | `ObjectKey(key)` | `StorageResult<Void>` | `SUCCESS` or `CONFIRMED_ABSENT` permits single quota release; errors hold quota |
+| `MultipartStoragePort.createMultipart` | `InitMultipartCommand(key, contentType)` | `StorageResult<ProviderUploadRef(providerUploadId)>` | Returns opaque provider ID; timeout leaves session `INITIATING` |
+| `MultipartStoragePort.uploadPart` | `UploadPartCommand(key, providerUploadId, partNumber, stream, length)` | `StorageResult<PartReceipt(partNumber, etag, size)>` | Caller owns input stream; only `SUCCESS` records manifest ETag |
+| `MultipartStoragePort.listParts` | `ListPartsCommand(key, providerUploadId, marker)` | `StorageResult<ListedPartsPage(parts, nextMarker, truncated)>` | Handles pagination explicitly for reconciliation & `8`-point verify |
+| `MultipartStoragePort.completeMultipart` | `CompleteMultipartCommand(key, providerUploadId, orderedManifest)` | `StorageResult<PutReceipt>` | Adapter relies on **parsed AWS SDK object**, never raw HTTP `200` |
+| `MultipartStoragePort.abortMultipart` | `AbortMultipartCommand(key, providerUploadId)` | `StorageResult<Void>` | Idempotent cleanup; `SUCCESS`/`CONFIRMED_ABSENT` closes job |
+| `StorageUrlSigner.presignGet` | `PresignGetCommand(key, filename, contentType, ttl)` | `SignedUrl(uri, expiresAt)` | Pure local signing; `ttl` capped at `5 min` (or remaining share TTL) |
+| `StorageUrlSigner.presignUploadPart` | `PresignPartCommand(key, providerUploadId, partNumber, length, ttl)` | `SignedUrl(uri, expiresAt)` | Pure local signing; `ttl` capped at `15 min` |
+
+**No AWS SDK leakage:** Zero `software.amazon.awssdk.*` types appear in any port signature, service, or controller. `StorageResult<T>` carries a `StorageOutcome` enum matching the exact seven `RD-05` outcomes (`SUCCESS`, `CONFIRMED_ABSENT`, `ACCESS_DENIED`, `TRANSIENT_FAILURE`, `UNKNOWN_OUTCOME`, `INTEGRITY_MISMATCH`, `PERMANENT_CONFIG_ERROR`), an optional retry-after duration, and a redacted diagnostic message. Internally, `S3StorageAdapter` bounds or disables default SDK auto-retries for operations already retried by `JobWorkerRunner` or client-driven multipart loops so stacked retries never trigger a retry storm.
+
+**Closing streamed download resources:** `FileDownloadService` opens `ObjectStreamHandle` only *after* the database read finishes and releases the JDBC connection. If opening the stream fails before response headers are sent (for example, `CONFIRMED_ABSENT`), the controller returns a clean error JSON with no internal keys. Once opened, the handle is passed into Spring MVC's `StreamingResponseBody` inside a `try-with-resources` block. Whether the transfer completes normally, hits an I/O exception mid-stream, or the browser closes the tab, `ObjectStreamHandle.close()` closes the underlying SDK `ResponseInputStream` and returns the HTTP connection to the pool immediately.
+
+**Why `S3UrlSignerAdapter` stands alone:** `S3Presigner` computes HMAC-SHA256 signatures purely in memory without an HTTP pool or network call, and in Phase 3+ it must sign against the browser-accessible public HTTPS endpoint rather than the internal container endpoint used by `S3Client`. Isolating it avoids coupling signing lifecycle, credentials rotation, and endpoint configuration to blocking I/O code.
+
+---
+
+## 5. Object-Oriented Programming
+
+- **Encapsulation:** `StorageQuotaEntity` keeps bucket mutation logic inside domain methods (`reserve`, `convertReservation`, `moveToPendingCleanup`, `releasePendingCleanup`) that validate non-negative invariants before updating fields — callers cannot arbitrarily overwrite `activeBytes`. `FileVersionEntity` exposes guarded state transitions (`markActive`, `markSuperseded`, `markPendingCleanup`, `markPurged`) rather than public setters.
+- **Abstraction:** Business services depend on `ObjectStoragePort`, `MultipartStoragePort`, `StorageUrlSigner`, and `JobHandler`, hiding SigV4 signing, HTTP pooling, XML parsing, and `RD-05` exception translation.
+- **Inheritance *(used sparingly)*:** Justified for the `AppException` hierarchy (shared error code, HTTP status, and safe client message) and JPA mapped timestamps only if genuinely identical across entities. Domain services and entities avoid deep class hierarchies.
+- **Polymorphism:** `JobWorkerRunner` dispatches any registered `JobHandler` implementation solely through `supportedType()` and `execute(job)` without `if/else` chains over domain logic. Tests swap `S3StorageAdapter` with an in-memory or Mockito fake implementing the same ports.
+- **Composition *(preferred over inheritance)*:** `SimpleUploadService` composes `QuotaService`, `FileService`, `ObjectStoragePort`, and `JobSchedulerService`. `LimitedDigestInputStream` wraps a standard `InputStream` (decorator-style composition) rather than subclassing servlet or SDK streams.
+- **Dependency Injection:** Required collaborators are passed via constructor injection into `final` fields, guaranteeing immutable dependencies and trivial unit testing without a Spring context.
+
+---
+
+## 6. SOLID Principles
+
+| Principle | Project Example | Class / Interface | Design Benefit | Misuse to Avoid |
+| --- | --- | --- | --- | --- |
+| **SRP** | Separate URL signing from object transfer and HTTP error translation | `S3UrlSignerAdapter` vs. `S3StorageAdapter` vs. `S3ErrorClassifier` | Independent configs, lifecycles, and focused tests | One `S3Manager` class doing I/O, signing, retries, and DB updates |
+| **OCP** | Register new background job types by adding a `JobHandler` bean | `JobWorkerRunner`, `JobHandler` | Zero edits to runner when adding `upload`, `file`, or `sharing` jobs | Hard-coded `switch(jobType)` inside `JobWorkerRunner` |
+| **LSP** | Any `ObjectStoragePort` implementation honors `RD-05` outcome contracts | `S3StorageAdapter`, future `RustFS`/test fakes | Services behave identically regardless of storage backend | A fake throwing raw `RuntimeException` or treating timeouts as absent |
+| **ISP** | Split object, multipart, and signing operations into 3 small ports | `ObjectStoragePort`, `MultipartStoragePort`, `StorageUrlSigner` | Cleanup/download classes stay ignorant of multipart & presigning | One `12`-method `StorageProvider` forcing unused stubs |
+| **DIP** | High-level services depend on app-owned ports, not AWS SDK classes | `FileDownloadService` → `ObjectStoragePort` | Swappable storage engine, fast unit tests | Injecting `S3Client` directly into controllers/services |
+
+---
+
+## 7. Design Patterns
+
+| Pattern | Classification | Project Usage & Justification |
+| --- | --- | --- |
+| **Adapter** | **Required initially** | `S3StorageAdapter` and `S3UrlSignerAdapter` translate AWS SDK v2 APIs and exceptions into app-owned ports and `RD-05` outcomes |
+| **Repository** | **Required initially** | Spring Data JPA repositories isolate SQL/locking queries (`@Lock`, partial-index queries, conditional updates) per module |
+| **Dependency Injection** | **Required initially** | Constructor injection enforces acyclic boundaries and clean unit testing |
+| **Strategy** | **Useful later** | `JobHandler` already provides lightweight plugin dispatch; duplicate-filename policy or future verification strategies fit cleanly *if* variants grow |
+| **Builder** | **Useful later** | Use Java `record`s for small DTOs; adopt builders only when optional fields explode (e.g., complex search/filter specs or AWS SDK calls internally) |
+| **Factory** | **Unnecessary initially** | Only one storage adapter exists today (`S3StorageAdapter`); a factory adds indirection with zero runtime switching requirement |
+| **State Pattern** | **Unnecessary initially** | An `enum` with explicit guarded transition methods (`switch` / allowed-source checks + DB conditional `WHERE`) handles `6–8` states cleanly without exploding into `15+` state classes |
+
+---
+
+## 8. Transaction Boundaries
+
+Every operation separates fast local PostgreSQL ACID work from slow external object storage I/O. **No database transaction or connection may ever stay open during byte streaming or S3 network calls.**
+
+| Operation | Owning Service | Transaction Shape | Locking / Guards |
+| --- | --- | --- | --- |
+| **User registration** | `RegistrationCoordinator` *(root)* | Single local tx (`@Transactional`) | Calls `AuthService.createUser` + `QuotaService.initializeDefaultQuota` (`2 GiB`); rolls back both on any failure (unique email / DB error) |
+| **Quota reservation** | `QuotaService` | Single short tx | `SELECT ... FOR UPDATE` on `storage_quotas`; `CHECK` sum `<= max_quota_bytes`; non-null counters |
+| **Upload initiation** | `SimpleUploadService` / `MultipartUploadService` | Tx #1 (intent + reserve) → *S3 init* → Tx #2 (attach provider ID) | Active-upload cap (`3`), idempotency key, initial `fencing_token` |
+| **File finalization** | `FileService` (called by `Upload`) | Short conditional Tx #2 *after* S3 confirms | Checks `session_state`, `fencing_token`, active account; converts reservation once |
+| **Version switching (`V1`–`V6`)** | `VersionService` | Tx #1 (reserve) → *S3 put/copy* → Tx #2 (atomic swap + prune) | Optimistic `lock_version` check; demotes old `ACTIVE → SUPERSEDED`; moves `V1 → PENDING_CLEANUP` + enqueues job |
+| **Sharing link creation** | `ShareService` | Single short tx | Composite owner check on pinned `file_version_id`; stores SHA-256 `token_hash` only |
+| **Permanent deletion** | `RecycleBinService` | Single short tx | Conditional `ACTIVE`/`SOFT_DELETED → PENDING_PURGE`; versions → `PENDING_CLEANUP`; revokes links + enqueues jobs atomically |
+| **Cleanup completion** | `ObjectCleanupJobHandler` | Claim tx → *S3 delete* → conditional release tx | `6`-point gate; `PENDING_CLEANUP → PURGED` requires matching `fencing_token` + `object_key`; releases quota **once** |
+
+- **Spring proxy & self-invocation trap:** `@Transactional` uses AOP proxies — calling `this.otherTransactionalMethod()` inside the same bean **bypasses** the proxy and silently ignores transaction boundaries, running without a transaction or reusing the wrong propagation mode. For multi-phase workflows (`Tx #1 → S3 → Tx #2`), inject **`TransactionTemplate`** directly inside the orchestrator service so each short database phase opens, commits, and releases its JDBC connection explicitly with zero S3 I/O inside.
+- **Quota consistency & lock safety:** `QuotaService` acquires `SELECT ... FOR UPDATE` on the single per-user `storage_quotas` row inside the millisecond-level check/reserve/convert/release transaction. All five byte counters remain non-null `BIGINT` values guarded by non-negative and sum-cap `CHECK` constraints, so concurrent uploads serialize cleanly without overcommit or `NullPointerException` math errors.
+- **Deadlock order & bounded retries:** Every multi-table transaction follows the approved lock hierarchy (`users` → `storage_quotas` → `files` → `file_versions` → `upload_sessions` → `quota_reservations` → `share_links` → `background_jobs`, ascending PK UUID within each table). A tiny helper wraps short local transactions with `1–3` jittered retries strictly on PostgreSQL deadlock (`40P01`) or serialization failures — **never** retrying external storage calls inside a DB transaction.
+- **Read-only download queries:** `FileDownloadService` and `ShareService` execute authorization and object-key resolution inside a short `readOnly = true` transaction, return an immutable DTO carrying the object key and headers, and open the storage stream only *after* that transaction commits.
+
+---
+
+## 9. UML Class Diagrams
+
+### A. File Service and Storage Abstraction
+
+```mermaid
+classDiagram
+    class ObjectStoragePort {
+        <<interface>>
+        +putObject(cmd) StorageResult
+        +getObject(cmd) StorageResult~ObjectStreamHandle~
+        +headObject(key) StorageResult
+        +copyObject(cmd) StorageResult
+        +deleteObject(key) StorageResult
+    }
+    class MultipartStoragePort {
+        <<interface>>
+        +createMultipart(cmd) StorageResult
+        +uploadPart(cmd) StorageResult
+        +listParts(cmd) StorageResult
+        +completeMultipart(cmd) StorageResult
+        +abortMultipart(cmd) StorageResult
+    }
+    class StorageUrlSigner {
+        <<interface>>
+        +presignGet(cmd) SignedUrl
+        +presignUploadPart(cmd) SignedUrl
+    }
+    class S3StorageAdapter {
+        -S3Client s3Client
+        -S3ErrorClassifier classifier
+    }
+    class S3UrlSignerAdapter {
+        -S3Presigner presigner
+    }
+    class S3ErrorClassifier {
+        +classify(err) StorageOutcome
+    }
+    class ObjectStreamHandle {
+        <<AutoCloseable>>
+        +inputStream() InputStream
+        +close() void
+    }
+    class FileDownloadService {
+        +openDownloadStream(userId, fileId, versionId) ObjectStreamHandle
+        +issuePresignedDownload(userId, fileId, versionId) SignedUrl
+    }
+    ObjectStoragePort <|.. S3StorageAdapter
+    MultipartStoragePort <|.. S3StorageAdapter
+    StorageUrlSigner <|.. S3UrlSignerAdapter
+    S3StorageAdapter *-- S3ErrorClassifier
+    ObjectStoragePort ..> ObjectStreamHandle : returns
+    FileDownloadService --> ObjectStoragePort
+    FileDownloadService --> StorageUrlSigner
+```
+
+### B. Registration, Upload and Quota Coordination
+
+```mermaid
+classDiagram
+    class RegistrationCoordinator {
+        +register(cmd) UserSummaryDto
+    }
+    class AuthService {
+        +createUser(cmd) UserRef
+        +requireActiveUser(userId) UserRef
+    }
+    class SimpleUploadService {
+        +upload(cmd, stream) FileSummaryDto
+    }
+    class MultipartUploadService {
+        +initiate(cmd) UploadSessionDto
+        +uploadPart(cmd, stream) PartAckDto
+        +resume(userId, uploadId) ResumePlanDto
+        +complete(userId, uploadId) UploadSessionDto
+        +cancel(userId, uploadId) void
+    }
+    class LimitedDigestInputStream {
+        -InputStream delegate
+        +bytesRead() long
+        +sha256Hex() String
+    }
+    class QuotaService {
+        +initializeDefaultQuota(userId, maxBytes) void
+        +reserveForUpload(userId, uploadId, bytes) QuotaReservationDto
+        +reserveForRestore(userId, sourceVerId, bytes) QuotaReservationDto
+        +convertToActive(reservationId) void
+        +releaseOnce(reservationId) void
+    }
+    class FileService {
+        +createPendingFile(userId, name, policy) PendingFileRef
+        +activateFirstVersion(cmd) FileSummaryDto
+    }
+    RegistrationCoordinator --> AuthService
+    RegistrationCoordinator --> QuotaService
+    SimpleUploadService ..> LimitedDigestInputStream : wraps stream
+    SimpleUploadService --> QuotaService
+    SimpleUploadService --> FileService
+    MultipartUploadService --> QuotaService
+    MultipartUploadService --> FileService
+```
+
+### C. File Versioning and Sharing
+
+```mermaid
+classDiagram
+    class VersionService {
+        +promoteNewVersion(cmd) FileVersionDto
+        +restoreVersion(userId, fileId, sourceVerId) FileVersionDto
+        +pruneExcessVersions(fileId) void
+    }
+    class RecycleBinService {
+        +softDelete(userId, fileId) void
+        +restoreFromTrash(userId, fileId) FileSummaryDto
+        +permanentlyDelete(userId, fileId) void
+    }
+    class ShareService {
+        +createLink(userId, versionId, ttl) CreatedShareDto
+        +revokeLink(userId, shareLinkId) void
+        +resolveAndDownload(rawToken) ObjectStreamHandle
+    }
+    class FileEntity {
+        -UUID fileId
+        -FileState fileState
+        -long lockVersion
+    }
+    class FileVersionEntity {
+        -UUID versionId
+        -int versionNumber
+        -VersionState versionState
+        -long fencingToken
+    }
+    class ShareLinkEntity {
+        -UUID shareLinkId
+        -String tokenHash
+        -Instant expiresAt
+        -Instant revokedAt
+    }
+    FileEntity "1" *-- "0..*" FileVersionEntity : owns
+    ShareLinkEntity --> FileVersionEntity : pins immutable
+    VersionService --> FileEntity
+    VersionService --> FileVersionEntity
+    RecycleBinService --> FileEntity
+    ShareService --> ShareLinkEntity
+```
+
+### D. Background Job Infrastructure and Handlers
+
+```mermaid
+classDiagram
+    class JobSchedulerService {
+        +enqueue(type, targetType, targetId, payload, runAt) UUID
+    }
+    class JobWorkerRunner {
+        -List~JobHandler~ handlers
+        +pollAndDispatch() void
+    }
+    class JobHandler {
+        <<interface>>
+        +supportedType() JobType
+        +execute(job) void
+    }
+    class ObjectCleanupJobHandler {
+        +execute(job) void
+    }
+    class UploadVerificationJobHandler {
+        +execute(job) void
+    }
+    class UploadExpiryJobHandler {
+        +execute(job) void
+    }
+    class ShareRevocationJobHandler {
+        +execute(job) void
+    }
+    class AccountPurgeJobHandler {
+        +execute(job) void
+    }
+    JobWorkerRunner o-- JobHandler : dispatches
+    JobHandler <|.. ObjectCleanupJobHandler
+    JobHandler <|.. UploadVerificationJobHandler
+    JobHandler <|.. UploadExpiryJobHandler
+    JobHandler <|.. ShareRevocationJobHandler
+    JobHandler <|.. AccountPurgeJobHandler
+    JobWorkerRunner ..> JobSchedulerService : reschedules retries
+```
+
+---
+
+## 10. Implementation Roadmap
+
+Follow dependency order to reach a **working end-to-end upload/download flow early** instead of building isolated layers with no runnable vertical slice:
+
+Starting with Stage 0 prevents locking our adapter design around unverified SeaweedFS quirks — especially `RD-05` confirmed-absence mapping, AWS SDK v2.30+ checksum defaults, and `CompleteMultipartUpload` embedded errors. Stage 4 deliberately stops short of multipart, sharing, and versioning so we can validate end-to-end streaming, inline SHA-256 checking, `AutoCloseable` resource cleanup, and atomic quota accounting against real PostgreSQL 17 and storage containers first. Each subsequent stage then extends one module at a time behind passing automated tests.
+
+| Stage | Components | Exit Check / Testing Focus |
+| --- | --- | --- |
+| **0. Storage Compatibility Gate** | Minimal SeaweedFS + AWS SDK v2 Testcontainers probe | Verify all `14` [HLD Part 03 checklist items](hld/02-multipart-uploads.md#11-provider-compatibility-checklist-unverified) (esp. `RD-05` absence, HTTP `200` errors, checksums) **before** locking SeaweedFS |
+| **1. Skeleton & Common** | Spring Boot 4 / JDK 21 project, Flyway `V1`–`V5`, `common/`, Actuator, Testcontainers PostgreSQL 17 | Migrations run cleanly; exception mapping & `FilenameSanitizer` / `ContentTypeValidator` unit tests |
+| **2. Base Ports & Jobs** | `storage/` (`ObjectStoragePort`, `S3StorageAdapter`, `S3ErrorClassifier`) + `job/` (`JobSchedulerService`, `JobWorkerRunner`) | Real-container adapter tests (`RD-05` mapping, stream close); `SKIP LOCKED` claim & backoff tests |
+| **3. Identity, Quota & Registration** | `identity/` (Argon2id + Spring Session JDBC), `quota/` (`QuotaService`), root `RegistrationCoordinator` | Atomic `1:1` user + `2 GiB` quota creation & rollback test; session rotation, CSRF, IDOR denial; concurrent quota reservation test |
+| **4. End-to-End MVP** | `file/` (`FileService`, `FileDownloadService`, `ObjectCleanupJobHandler`) + `upload/` (`SimpleUploadService`, `LimitedDigestInputStream`) | **First working milestone:** signup → login → streaming simple upload (`≤100 MiB`) → list → download → cleanup |
+| **5. Lifecycle & Sharing** | `VersionService` (`V1`–`V6`), `RecycleBinService`, `ShareService`, `ShareRevocationJobHandler` | Concurrent version edit, restore-as-new-version, `7d` trash/restore suffix, hashed token & revocation tests |
+| **6. Multipart & Resume (P2)** | `MultipartStoragePort`, `MultipartUploadService`, recovery/expiry/orphan handlers | `8 MiB` parts, `ListParts` reconcile, missing ETag backfill, cancel vs. complete race, late writes |
+| **7. Direct Transfers (P3+)** | `StorageUrlSigner`, `S3UrlSignerAdapter`, `UploadVerificationJobHandler`, CORS/HTTPS storage endpoint | Pre-signed TTL caps (`5 min` / `15 min`), background SHA-256 mismatch rejection, `RD-03`/`RD-04` tuning |
+| **8. Account Recovery (Deferred)** | `AccountLifecycleService`, `AccountPurgeJobHandler`, email port *(pending `RD-02` vendor)* | `15-min` single-use token, `7d` recovery vs. purge race, revoked links stay revoked |
+
+---
+
+## 11. Validation Summary and Limitations
+
+- **Acyclic dependencies:** Strict DAG preserved (`storage` and `job` have zero internal deps; root `RegistrationCoordinator` orchestrates `identity` + `quota` atomically without cycles or lazy/async quota hacks; `upload` and `sharing` are leaf modules).
+- **No bloated abstractions:** No 1-to-1 service interfaces, no Spring Modulith, no forced Factory or State classes, no empty speculative packages.
+- **Database & HLD alignment:** Entities map `1:1` to the `10` application tables in [Database Design](04-database-design.md); upload/file/version states, `5`-bucket quotas, `6`-point cleanup gate, `RD-05` taxonomy, and `min(5 min, remaining)` URL TTL match HLD verbatim.
+- **Resource-leak & transaction safety:** `ObjectStreamHandle` implements `AutoCloseable`; DB connections release before every storage call; `TransactionTemplate` replaces self-invoked `@Transactional` inside multi-phase flows.
+- **Compromises & remaining risks:**
+  1. **No runtime verification yet:** Zero Java code, migrations, or tests exist — Spring Boot 4 / AWS SDK v2 / Bouncy Castle Argon2id compatibility will be verified at Stage 0–1.
+  2. **Polymorphic `background_jobs`:** Still lacks compile-time/FK enforcement; handler tests must cover missing targets and stale fencing tokens.
+  3. **Email provider (`RD-02`)** and **direct HTTPS storage endpoint (Phase 3+)** remain open prerequisites.
+  4. **Mermaid visual rendering:** `4` UML class diagrams will be checked statically; rendered appearance remains **`UNVERIFIED`** (`mmdc` absent).
+
+---
+
+## 12. OBSTRIX Phase 3 — Advanced File Validation (`common.validation`)
+
+Strengthened upload content verification across simple, new-version, multipart, and direct pre-signed upload paths without duplicating pipeline logic or introducing unsafe document parsers:
+
+| Component | Responsibility | Security Bounds / Guarantees |
+| --- | --- | --- |
+| `ContentTypeValidator` | Enforces 10-type extension allowlist (`pdf`, `txt`, `csv`, `png`, `jpg`/`jpeg`, `webp`, `docx`, `xlsx`, `pptx`, `mp4`), declared MIME consistency (`validateDeclaration` upfront before quota reservation), byte-only Apache Tika `tika-core:4.3.0` magic detection, explicit executable/script/markup rejection (`MZ`, `ELF`, `Mach-O`, Java class, shebang, `.lnk`, HTML/SVG/XML with optional BOM), and MP4 ISO BMFF `ftyp` box/brand checks. | Byte-only detection (filename never passed to Tika). No `tika-parsers` bloat or full-file heap buffering. |
+| `ImageDimensionValidator` | Metadata-only header parser for PNG (`IHDR`), WEBP (`VP8X`/`VP8`/`VP8L`), and JPEG (`SOF0`–`SOF15`). | `MAX_WIDTH = 16,384`, `MAX_HEIGHT = 16,384`, `MAX_TOTAL_PIXELS = 64,000,000`, `MAX_JPEG_METADATA_SCAN_BYTES = 2 MiB`. Never decodes pixel buffers into heap memory. |
+| `OoxmlArchiveValidator` | Bounded streaming ZIP inspection for `docx`, `xlsx`, and `pptx`. Verifies `[Content_Types].xml`, `_rels/.rels`, and type-specific main part (`word/document.xml`, `xl/workbook.xml`, `ppt/presentation.xml`). Rejects generic ZIPs, cross-type spoofing, zip-slip/traversal/duplicate entries, macros (`vbaProject.bin`, `vbaData.xml`), nested archives (`recursion = 0`), active executable/script entries, and `<!DOCTYPE`/`<!ENTITY` (XXE) declarations. | `MAX_ENTRIES = 5,000`, `MAX_ENTRY_NAME_LENGTH = 512`, `MAX_ENTRY_UNCOMPRESSED_BYTES = 100 MiB`, `MAX_TOTAL_UNCOMPRESSED_BYTES = 512 MiB` (simple) / `1,200 MiB` (multipart), `MAX_COMPRESSION_RATIO = 100:1` (enforced above `1 MiB`), `MAX_CONTENT_TYPES_XML_BYTES = 2 MiB`. Never extracts entries to disk. |
+
+### Pipeline Integration
+- **Simple & New-Version Uploads (`SimpleUploadService`):** Validates header bytes + image header dimensions (`<= 8 KiB`) before DB writes or quota reservation; scans `txt`/`csv` streams **inline** via `NullByteDetectingInputStream` (zero extra S3 read-back); runs bounded deep stream validation strictly outside DB transactions only for OOXML archives and JPEGs whose `SOF` marker lies past the initial `8 KiB` peek buffer. On rejection, pending records fail cleanly and quota stays safely held in `pending_cleanup` until `ObjectCleanupWorker` confirms deletion.
+- **Multipart & Direct Uploads (`MultipartUploadService` + `MultipartVerificationWorker`):** Rejects disallowed extensions and glaring MIME mismatches upfront during `POST /api/v1/uploads/multipart` (zero quota reserved). Part 1 checks magic bytes + image headers. After assembly (`PENDING_VERIFICATION`), the background worker scans `txt`/`csv` for NUL bytes during the SHA-256 read pass and executes bounded deep stream validation for OOXML/image formats before promoting the file to active visibility.
+
+---
+
+## 13. OBSTRIX Phase 04 — Malware Scanning & Quarantine (`com.objectstorage.scanning`)
+
+Adds fail-closed antivirus scanning backed by pinned `clamav/clamav:1.5.5-debian-unprivileged` on private container networking (`127.0.0.1:3310` in dev; internal-only in `compose.deploy.yaml` and `compose.demo.yaml`).
+
+| Component | Responsibility | Security / Failure Guarantees |
+| --- | --- | --- |
+| `MalwareScanner` *(interface)* | Application-owned scanning port decoupled from ClamAV wire protocol. | Enables future replacement or remote cloud scanner hosting via configuration (`CLAMAV_HOST`, `CLAMAV_PORT`). |
+| `ClamAvTcpScanner` | Streams bytes over TCP `INSTREAM` (`zINSTREAM\0`) in bounded chunks (`64 KiB` frames) and parses `PING`/`VERSION` responses. | Never buffers whole files in JVM heap. Detects stale signature databases, timeouts, size-limit responses, and malformed replies — **fails closed** (never marks inconclusive/skipped/partial streams as `CLEAN`). |
+| `MalwareScanWorker` | Durable PostgreSQL-backed background worker (`MALWARE_SCAN` jobs) with `FOR UPDATE SKIP LOCKED`, bounded concurrency, leases, and monotonic `fencing_token`. | Streams object bytes from storage outside DB transactions. Retries transient scanner outages/stale signatures with exponential backoff. Promotes to active only on `CLEAN`. On `INFECTED`, marks rejected, shifts bytes to `PENDING_CLEANUP`, and enqueues `OBJECT_CLEANUP` so physical deletion runs **before** quota release. |
+| `UserScanStatusController` | Exposes `GET /api/v1/uploads/scans` for authenticated owners. | Owner-scoped only (`401` unauthenticated); surfaces pending/scanning/rejected scan states without exposing internal object keys or scanner hostnames. |
+
+### Quarantine Gates
+- `FileLifecycleService` and `ShareService` enforce `scan_status = 'CLEAN'` before download streaming, preview, sharing creation, public share serving, or pre-signed `GET` URL issuance.
+- Covers **simple**, **new-version**, **multipart proxied**, and **direct pre-signed** uploads consistently.
+- `AdminAnalyticsService` (`/api/v1/admin/health`) reports live ClamAV reachability, engine/signature version, freshness, and aggregate scan counts using real runtime/database state (never fabricated metrics).

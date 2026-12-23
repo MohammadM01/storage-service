@@ -1,0 +1,63 @@
+package com.objectstorage.maintenance;
+
+import com.objectstorage.file.ObjectCleanupWorker;
+import com.objectstorage.file.ObjectCleanupWorker.CleanupRunSummary;
+import com.objectstorage.upload.MultipartExpiryWorker;
+import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
+import com.objectstorage.upload.MultipartVerificationWorker;
+import com.objectstorage.upload.MultipartVerificationWorker.VerificationSummary;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Objects;
+
+/**
+ * Orchestrates idempotent, lease-safe maintenance sweeps suitable for daily Vercel Cron
+ * invocation on scale-to-zero deployments. Reuses the exact existing durable workers
+ * ({@code SKIP LOCKED}, fencing tokens, and exact-once quota accounting).
+ */
+@Service
+public class CloudMaintenanceService {
+
+    private final MultipartVerificationWorker verificationWorker;
+    private final MultipartExpiryWorker expiryWorker;
+    private final ObjectCleanupWorker cleanupWorker;
+    private final JdbcTemplate jdbcTemplate;
+    private final Clock clock;
+
+    CloudMaintenanceService(MultipartVerificationWorker verificationWorker,
+                            MultipartExpiryWorker expiryWorker,
+                            ObjectCleanupWorker cleanupWorker,
+                            JdbcTemplate jdbcTemplate,
+                            Clock clock) {
+        this.verificationWorker = Objects.requireNonNull(verificationWorker);
+        this.expiryWorker = Objects.requireNonNull(expiryWorker);
+        this.cleanupWorker = Objects.requireNonNull(cleanupWorker);
+        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
+        this.clock = Objects.requireNonNull(clock);
+    }
+
+    public record MaintenanceReport(
+            Instant executedAt,
+            VerificationSummary verifications,
+            ExpirySweepSummary multipartExpiry,
+            int expiredTrashTransitioned,
+            CleanupRunSummary objectCleanup,
+            int expiredSessionsDeleted
+    ) {
+    }
+
+    public MaintenanceReport runAll() {
+        Instant now = clock.instant();
+        VerificationSummary verifications = verificationWorker.runVerificationBatch();
+        ExpirySweepSummary expiry = expiryWorker.runExpirySweep();
+        int trashTransitioned = cleanupWorker.sweepExpiredTrash();
+        CleanupRunSummary cleanup = cleanupWorker.runCleanupBatch();
+        int sessionsDeleted = jdbcTemplate.update(
+                "DELETE FROM SPRING_SESSION WHERE EXPIRY_TIME < ?",
+                now.toEpochMilli());
+        return new MaintenanceReport(now, verifications, expiry, trashTransitioned, cleanup, sessionsDeleted);
+    }
+}

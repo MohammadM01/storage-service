@@ -1,0 +1,151 @@
+import { lazy, Suspense } from "react";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Toaster } from "sonner";
+import { DocumentTitleManager } from "@/components/DocumentTitleManager";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { NotFoundPage } from "@/components/NotFoundPage";
+import { ThemeProvider, useTheme } from "@/components/ThemeProvider";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ActivityPage } from "@/features/activity/ActivityPage";
+import { AdminLayout } from "@/features/admin/AdminLayout";
+import { AdminRoute } from "@/features/admin/AdminRoute";
+import { AuthProvider, useAuth } from "@/features/auth/AuthContext";
+import { LoginPage } from "@/features/auth/LoginPage";
+import { PendingApprovalPage } from "@/features/auth/PendingApprovalPage";
+import { ProtectedRoute } from "@/features/auth/ProtectedRoute";
+import { RegisterPage } from "@/features/auth/RegisterPage";
+import { FilesPage } from "@/features/files/FilesPage";
+import { TrashPage } from "@/features/files/TrashPage";
+import { SharesPage } from "@/features/shares/SharesPage";
+import { UploadProvider } from "@/features/uploads/UploadContext";
+import { AppLayout } from "@/layouts/AppLayout";
+
+// Lazy-load chart-heavy admin pages so standard users never download Recharts.
+const AdminOverviewPage = lazy(() => import("@/features/admin/AdminOverviewPage"));
+const AdminUsersPage = lazy(() => import("@/features/admin/AdminUsersPage"));
+const AdminStoragePage = lazy(() => import("@/features/admin/AdminStoragePage"));
+const AdminTransfersPage = lazy(() => import("@/features/admin/AdminTransfersPage"));
+const AdminAuditPage = lazy(() => import("@/features/admin/AdminAuditPage"));
+const AdminHealthPage = lazy(() => import("@/features/admin/AdminHealthPage"));
+
+function AdminFallback() {
+  return (
+    <div className="space-y-4">
+      <Skeleton className="h-9 w-48" />
+      <Skeleton className="h-64 rounded-xl" />
+    </div>
+  );
+}
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+      staleTime: 10_000,
+    },
+    mutations: {
+      // Never blindly retry state-changing requests.
+      retry: false,
+    },
+  },
+});
+
+function ThemedToaster() {
+  const { theme } = useTheme();
+  return <Toaster position="bottom-center" richColors theme={theme} closeButton />;
+}
+
+function ScopedUploadProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  return <UploadProvider key={user?.userId ?? "anon"}>{children}</UploadProvider>;
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <BrowserRouter>
+            <AuthProvider>
+              <ScopedUploadProvider>
+                <Routes>
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/pending-approval" element={<PendingApprovalPage />} />
+
+                  <Route element={<ProtectedRoute />}>
+                    <Route element={<AppLayout />}>
+                      <Route index element={<FilesPage />} />
+                      <Route path="/shares" element={<SharesPage />} />
+                      <Route path="/activity" element={<ActivityPage />} />
+                      <Route path="/trash" element={<TrashPage />} />
+
+                      <Route element={<AdminRoute />}>
+                        <Route path="/admin" element={<AdminLayout />}>
+                          <Route
+                            index
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminOverviewPage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="users"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminUsersPage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="storage"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminStoragePage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="transfers"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminTransfersPage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="audit"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminAuditPage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="health"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminHealthPage />
+                              </Suspense>
+                            }
+                          />
+                        </Route>
+                      </Route>
+                    </Route>
+                  </Route>
+
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+                <DocumentTitleManager />
+                <ThemedToaster />
+              </ScopedUploadProvider>
+            </AuthProvider>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,117 @@
+# OBSTRIX cloud profile (activated with SPRING_PROFILES_ACTIVE=cloud).
+# Preserves local application.yml and Docker Compose development unchanged.
+# Requires environment variables from a secret manager or ignored .env.cloud — NEVER commit secrets.
+
+spring:
+  main:
+    banner-mode: off
+  jmx:
+    enabled: false
+
+  datasource:
+    # Pooled PostgreSQL JDBC URL, e.g. jdbc:postgresql://<pooler-host>/<db>?sslmode=require&channelBinding=require
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    hikari:
+      pool-name: obstrix-cloud-hikari
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:4}
+      minimum-idle: ${DB_POOL_MIN_IDLE:0}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:25000}
+      # Release idle connections quickly so serverless PostgreSQL can auto-suspend.
+      idle-timeout: ${DB_IDLE_TIMEOUT_MS:60000}
+      max-lifetime: ${DB_MAX_LIFETIME_MS:300000}
+      keepalive-time: 0
+      # Enforce verified TLS (via Java default truststore) and SCRAM channel binding in PgJDBC.
+      data-source-properties:
+        sslmode: ${DB_SSLMODE:verify-full}
+        sslfactory: ${DB_SSLFACTORY:org.postgresql.ssl.DefaultJavaSSLFactory}
+        channelBinding: ${DB_CHANNEL_BINDING:require}
+        prepareThreshold: 5
+
+  flyway:
+    # Run V1-V13 explicitly against the direct PostgreSQL URL before deployment — never on serverless cold starts.
+    enabled: ${FLYWAY_ENABLED:false}
+    # Direct (non-pooled) JDBC URL required for advisory locks & DDL migrations (V1-V13).
+    url: ${FLYWAY_URL:}
+    user: ${FLYWAY_USERNAME:${DB_USERNAME}}
+    password: ${FLYWAY_PASSWORD:${DB_PASSWORD}}
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+
+  session:
+    timeout: ${SESSION_IDLE_TIMEOUT:24h}
+    jdbc:
+      initialize-schema: never
+      # Disabled in serverless cloud mode; scheduled external trigger runs /api/internal/maintenance.
+      cleanup-cron: ${SESSION_CLEANUP_CRON:-}
+
+storage:
+  s3:
+    enabled: ${STORAGE_S3_ENABLED:true}
+    endpoint: ${S3_ENDPOINT:}
+    public-endpoint: ${S3_PUBLIC_ENDPOINT:${S3_ENDPOINT:}}
+    region: ${S3_REGION:us-east-1}
+    bucket: ${S3_BUCKET:}
+    access-key: ${S3_ACCESS_KEY}
+    secret-key: ${S3_SECRET_KEY}
+    # Virtual-hosted style addressing recommended for cloud S3-compatible providers (SigV4).
+    path-style-access: ${S3_PATH_STYLE_ACCESS:false}
+    # Opt out of AWS SDK v2 default flexible checksum headers (x-amz-checksum-*) for stricter S3 providers.
+    checksum-when-required: ${S3_CHECKSUM_WHEN_REQUIRED:true}
+    send-sha256-checksum-headers: ${S3_SEND_SHA256_CHECKSUM_HEADERS:false}
+    # Enumerate & delete exact key versions and verify removal on version-retaining S3 providers.
+    version-aware-deletion: ${S3_VERSION_AWARE_DELETION:true}
+    # Keep bucket strictly private; configure explicit CORS origins in provider console or enable after verifying key permissions.
+    auto-configure-cors: ${S3_AUTO_CONFIGURE_CORS:false}
+    cors-allowed-origins: ${S3_CORS_ALLOWED_ORIGINS:}
+    direct-downloads-enabled: ${DIRECT_DOWNLOADS_ENABLED:true}
+    direct-uploads-enabled: ${DIRECT_UPLOADS_ENABLED:true}
+    direct-only-transfers: ${DIRECT_ONLY_TRANSFERS:true}
+    max-retries: ${S3_MAX_RETRIES:2}
+
+server:
+  port: ${PORT:${SERVER_PORT:8080}}
+  shutdown: graceful
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:framework}
+  servlet:
+    session:
+      cookie:
+        name: SESSION
+        http-only: true
+        secure: ${SESSION_COOKIE_SECURE:true}
+        same-site: lax
+        path: /
+
+app:
+  registration:
+    enabled: ${REGISTRATION_ENABLED:true}
+    approval-required: ${REGISTRATION_APPROVAL_REQUIRED:true}
+    max-pending-accounts: ${REGISTRATION_MAX_PENDING_ACCOUNTS:500}
+  quota:
+    default-bytes: ${DEFAULT_USER_QUOTA_BYTES:104857600}
+    platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}
+  sharing:
+    public-base-url: ${APP_PUBLIC_BASE_URL:}
+  maintenance:
+    # Required secret for GET /api/internal/maintenance (Authorization: Bearer <CRON_SECRET>). Fails closed when empty.
+    cron-secret: ${CRON_SECRET:}
+  cleanup:
+    enabled: ${CLEANUP_WORKER_ENABLED:false}
+  multipart:
+    worker-enabled: ${MULTIPART_WORKER_ENABLED:false}
+    inline-verification-max-bytes: ${MULTIPART_INLINE_VERIFY_MAX_BYTES:67108864}
+    lease-duration-seconds: ${MULTIPART_LEASE_SECONDS:240}
+
+malware:
+  scan:
+    enabled: ${MALWARE_SCAN_ENABLED:true}
+    host: ${CLAMAV_HOST:}
+    port: ${CLAMAV_PORT:3310}
+    max-signature-age-hours: ${CLAMAV_MAX_SIGNATURE_AGE_HOURS:72}
+    worker-enabled: ${MALWARE_SCAN_WORKER_ENABLED:false}
+
+logging:
+  level:
+    root: INFO
+    com.objectstorage: ${APP_LOG_LEVEL:INFO}

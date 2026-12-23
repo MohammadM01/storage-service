@@ -1,0 +1,240 @@
+# ==============================================================================
+# OBSTRIX — Isolated Temporary Public Demo Stack
+# Completely isolated from dev (compose.yaml) and packaged deploy (compose.deploy.yaml).
+#
+# Key safeguards:
+#   - Isolated volumes: obstrix_demo_postgres_data, obstrix_demo_seaweedfs_data
+#   - Single loopback port only: 127.0.0.1:8190 (NO S3/DB/backend host ports)
+#   - Direct browser-to-storage transfers DISABLED (all uploads/downloads proxied)
+#   - Public registration DISABLED (uses explicitly provisioned disposable USER accounts)
+#   - Conservative per-user quota (default 256 MiB)
+#   - Zero admin bootstrap email
+#   - Cloudflare Quick Tunnel compatible limits (95 MB simple upload, 16 MB chunk, 95s timeout)
+#
+# Usage (local verification only — do NOT expose until ready):
+#   docker compose -f compose.demo.yaml --env-file .env.demo up -d --build
+# ==============================================================================
+
+name: obstrix-demo
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: ${DEMO_POSTGRES_DB:-obstrix_demo}
+      POSTGRES_USER: ${DEMO_POSTGRES_USER:-obstrix_demo_app}
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD in .env.demo}
+    volumes:
+      - obstrix_demo_postgres_data:/var/lib/postgresql/data
+    networks:
+      - obstrix_demo_data_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    command: ["mini", "-dir=/data", "-s3.port=8333"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${DEMO_S3_ACCESS_KEY:?Set DEMO_S3_ACCESS_KEY in .env.demo}
+      AWS_SECRET_ACCESS_KEY: ${DEMO_S3_SECRET_KEY:?Set DEMO_S3_SECRET_KEY in .env.demo}
+    volumes:
+      - obstrix_demo_seaweedfs_data:/data
+    networks:
+      - obstrix_demo_data_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S --spider http://127.0.0.1:8333/ 2>&1 | grep -qE 'HTTP/[0-9.]+ (200|403)'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  storage-init:
+    image: chrislusf/seaweedfs:4.58
+    restart: "no"
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    networks:
+      - obstrix_demo_data_net
+    environment:
+      S3_BUCKET: ${DEMO_S3_BUCKET:-obstrix-demo-data}
+      S3_REGION: ${DEMO_S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${DEMO_S3_ACCESS_KEY:?Set DEMO_S3_ACCESS_KEY in .env.demo}
+      S3_SECRET_KEY: ${DEMO_S3_SECRET_KEY:?Set DEMO_S3_SECRET_KEY in .env.demo}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        url="http://seaweedfs:8333/$${S3_BUCKET}"
+        sig="aws:amz:$${S3_REGION}:s3"
+        s3_req() {
+          printf 'user = "%s:%s"\n' "$${S3_ACCESS_KEY}" "$${S3_SECRET_KEY}" \
+            | curl -sS -K - -o /dev/null -w "%{http_code}" --aws-sigv4 "$${sig}" "$$@" "$${url}"
+        }
+        code=$$(s3_req -I)
+        if [ "$${code}" = "200" ]; then
+          echo "Demo bucket already exists: $${S3_BUCKET}"
+          exit 0
+        fi
+        put_code=$$(s3_req -X PUT)
+        if [ "$${put_code}" != "200" ] && [ "$${put_code}" != "409" ]; then
+          echo "ERROR: Demo bucket creation failed with HTTP $${put_code}" >&2
+          exit 1
+        fi
+        verify_code=$$(s3_req -I)
+        if [ "$${verify_code}" = "200" ]; then
+          echo "Demo bucket verified: $${S3_BUCKET}"
+          exit 0
+        fi
+        echo "ERROR: Demo bucket verification failed with HTTP $${verify_code}" >&2
+        exit 1
+
+  clamav:
+    image: clamav/clamav:1.5.5-debian-unprivileged
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 2g
+    environment:
+      CLAMAV_NO_CLAMD: "false"
+      CLAMAV_NO_FRESHCLAMD: "false"
+      FRESHCLAM_CHECKS: ${FRESHCLAM_CHECKS:-12}
+      CLAMD_CONF_TCPSocket: "3310"
+      CLAMD_CONF_TCPAddr: "0.0.0.0"
+      CLAMD_CONF_StreamMaxLength: "1100M"
+      CLAMD_CONF_MaxFileSize: "1100M"
+      CLAMD_CONF_MaxScanSize: "1200M"
+      CLAMD_CONF_MaxRecursion: "16"
+      CLAMD_CONF_MaxFiles: "10000"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_ReadTimeout: "300"
+      CLAMD_CONF_CommandReadTimeout: "30"
+    volumes:
+      - obstrix_demo_clamav_data:/var/lib/clamav
+    networks:
+      - obstrix_demo_data_net
+      - obstrix_demo_scanner_egress_net
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --config-file=/run/clamav/clamd.conf --ping=1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: obstrix-backend:0.1.0-demo
+    restart: unless-stopped
+    stop_grace_period: 35s
+    mem_limit: 768m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      SERVER_PORT: 8080
+      SHUTDOWN_TIMEOUT: 30s
+      FORWARD_HEADERS_STRATEGY: native
+      JAVA_OPTS: ${JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=65.0 -XX:InitialRAMPercentage=25.0 -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom}
+      DB_URL: jdbc:postgresql://postgres:5432/${DEMO_POSTGRES_DB:-obstrix_demo}
+      DB_USERNAME: ${DEMO_POSTGRES_USER:-obstrix_demo_app}
+      DB_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD in .env.demo}
+      DB_POOL_MAX_SIZE: 8
+      DB_POOL_MIN_IDLE: 1
+      STORAGE_S3_ENABLED: "true"
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_PUBLIC_ENDPOINT: http://seaweedfs:8333
+      S3_REGION: ${DEMO_S3_REGION:-us-east-1}
+      S3_BUCKET: ${DEMO_S3_BUCKET:-obstrix-demo-data}
+      S3_ACCESS_KEY: ${DEMO_S3_ACCESS_KEY:?Set DEMO_S3_ACCESS_KEY in .env.demo}
+      S3_SECRET_KEY: ${DEMO_S3_SECRET_KEY:?Set DEMO_S3_SECRET_KEY in .env.demo}
+      S3_PATH_STYLE_ACCESS: "true"
+      S3_AUTO_CONFIGURE_CORS: "false"
+      S3_CORS_ALLOWED_ORIGINS: ""
+      DIRECT_DOWNLOADS_ENABLED: "false"
+      DIRECT_UPLOADS_ENABLED: "false"
+      SESSION_COOKIE_SECURE: ${DEMO_SESSION_COOKIE_SECURE:-true}
+      APP_PUBLIC_BASE_URL: ${DEMO_PUBLIC_BASE_URL:?Set DEMO_PUBLIC_BASE_URL in .env.demo}
+      REGISTRATION_ENABLED: ${DEMO_REGISTRATION_ENABLED:-false}
+      DEFAULT_USER_QUOTA_BYTES: ${DEMO_DEFAULT_QUOTA_BYTES:-268435456}
+      DEMO_MODE_ENABLED: "true"
+      DEMO_USER_1_EMAIL: ${DEMO_USER_1_EMAIL:?Set DEMO_USER_1_EMAIL in .env.demo}
+      DEMO_USER_1_PASSWORD: ${DEMO_USER_1_PASSWORD:?Set DEMO_USER_1_PASSWORD in .env.demo}
+      DEMO_USER_2_EMAIL: ${DEMO_USER_2_EMAIL:-}
+      DEMO_USER_2_PASSWORD: ${DEMO_USER_2_PASSWORD:-}
+      ADMIN_BOOTSTRAP_EMAIL: ""
+      CLEANUP_WORKER_ENABLED: "true"
+      CLEANUP_POLL_INTERVAL_MS: 10000
+      MULTIPART_WORKER_ENABLED: "true"
+      MULTIPART_VERIFY_POLL_MS: 5000
+      MULTIPART_EXPIRY_POLL_MS: 60000
+      APP_LOG_LEVEL: INFO
+      MALWARE_SCAN_ENABLED: ${MALWARE_SCAN_ENABLED:-true}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_MAX_SIGNATURE_AGE_HOURS: ${CLAMAV_MAX_SIGNATURE_AGE_HOURS:-72}
+    networks:
+      - obstrix_demo_edge_net
+      - obstrix_demo_data_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  nginx:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: obstrix-frontend:0.1.0-demo
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 128m
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NGINX_ENVSUBST_FILTER: "^(BACKEND_|OBSTRIX_)"
+      BACKEND_UPSTREAM: http://backend:8080
+      OBSTRIX_HTTP_PORT: 8080
+    volumes:
+      - ./infra/nginx/demo.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      # Single loopback listener — forward ONLY this port via an HTTPS tunnel.
+      - "127.0.0.1:${DEMO_HOST_PORT:-8190}:8080"
+    networks:
+      - obstrix_demo_edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q '^ok$'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  obstrix_demo_postgres_data:
+  obstrix_demo_seaweedfs_data:
+  obstrix_demo_clamav_data:
+
+networks:
+  obstrix_demo_edge_net:
+    driver: bridge
+  obstrix_demo_data_net:
+    driver: bridge
+    internal: true
+  obstrix_demo_scanner_egress_net:
+    driver: bridge

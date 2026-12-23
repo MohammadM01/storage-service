@@ -1,0 +1,18 @@
+# Exclude local dependencies, build output, VCS metadata, and secrets
+.git
+.gitignore
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+*.log
+.vscode/
+.idea/
+.env
+.env.*
+coverage/
+test-results/
+playwright-report/
+Dockerfile
+.dockerignore

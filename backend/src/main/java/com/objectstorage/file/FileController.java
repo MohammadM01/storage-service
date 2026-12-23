@@ -1,0 +1,299 @@
+package com.objectstorage.file;
+
+import com.objectstorage.activity.ActivityEventType;
+import com.objectstorage.activity.ActivityService;
+import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.common.validation.FilenameSanitizer;
+import com.objectstorage.file.FileLifecycleService.FileDownloadRef;
+import com.objectstorage.file.FileLifecycleService.FileMetadataDto;
+import com.objectstorage.file.FileLifecycleService.FilePageDto;
+import com.objectstorage.identity.AuthService;
+import com.objectstorage.identity.AuthenticatedUser;
+import com.objectstorage.storage.ObjectStoragePort;
+import com.objectstorage.storage.ObjectStreamHandle;
+import com.objectstorage.storage.StorageProperties;
+import com.objectstorage.storage.StorageResult;
+import com.objectstorage.storage.StorageUrlSigner;
+import com.objectstorage.storage.s3.S3UrlSignerAdapter;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Owner-scoped file listing, metadata, streaming download, and soft-delete REST APIs.
+ * Upload ({@code POST /api/v1/files}) lives in {@code com.objectstorage.upload.FileUploadController}
+ * to keep module dependencies strictly acyclic ({@code upload -> file}).
+ */
+@RestController
+@RequestMapping("/api/v1/files")
+class FileController {
+
+    private static final int STREAM_BUFFER_BYTES = 16_384;
+
+    private final FileLifecycleService fileLifecycleService;
+    private final AuthService authService;
+    private final ActivityService activityService;
+    private final ObjectProvider<ObjectStoragePort> storagePortProvider;
+    private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
+    private final ObjectProvider<StorageProperties> storagePropertiesProvider;
+
+    FileController(FileLifecycleService fileLifecycleService,
+                   AuthService authService,
+                   ActivityService activityService,
+                   ObjectProvider<ObjectStoragePort> storagePortProvider,
+                   ObjectProvider<StorageUrlSigner> urlSignerProvider,
+                   ObjectProvider<StorageProperties> storagePropertiesProvider) {
+        this.fileLifecycleService = Objects.requireNonNull(fileLifecycleService);
+        this.authService = Objects.requireNonNull(authService);
+        this.activityService = Objects.requireNonNull(activityService);
+        this.storagePortProvider = Objects.requireNonNull(storagePortProvider);
+        this.urlSignerProvider = Objects.requireNonNull(urlSignerProvider);
+        this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
+    }
+
+    @GetMapping
+    ResponseEntity<FilePageDto> listFiles(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size,
+            @RequestParam(value = "sort", defaultValue = "updatedAt,desc") String sort,
+            @RequestParam(value = "q", required = false) String query) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        return ResponseEntity.ok(fileLifecycleService.listActiveFiles(principal.userId(), query, page, size, sort));
+    }
+
+    @GetMapping("/{fileId}")
+    ResponseEntity<FileMetadataDto> getFileMetadata(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        FileMetadataDto metadata = fileLifecycleService.getActiveFileMetadata(principal.userId(), fileId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.ETAG, "\"v" + metadata.lockVersion() + "\"")
+                .body(metadata);
+    }
+
+    @GetMapping("/{fileId}/content")
+    ResponseEntity<StreamingResponseBody> downloadFile(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+
+        // Read-only DB transaction completes BEFORE opening the object storage stream.
+        FileDownloadRef ref = fileLifecycleService.getActiveDownloadInfo(principal.userId(), fileId);
+
+        ObjectStoragePort storage = storagePortProvider.getIfAvailable();
+        if (storage == null) {
+            activityService.recordEventBestEffort(
+                    principal.userId(), ref.fileId(), null, null, ref.displayName(),
+                    ActivityEventType.DOWNLOAD_FAILED, 0L, 0L, "STORAGE_UNAVAILABLE");
+            throw storageUnavailable();
+        }
+
+        // Record genuine download request before streaming begins (distinct from completion).
+        long startNanos = System.nanoTime();
+        activityService.recordEventBestEffort(
+                principal.userId(), ref.fileId(), null, null, ref.displayName(),
+                ActivityEventType.DOWNLOAD_REQUESTED, ref.sizeBytes(), null, null);
+
+        StorageResult<ObjectStreamHandle> result = storage.getObject(ref.objectKey());
+        if (!result.isSuccess()) {
+            long durationMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+            activityService.recordEventBestEffort(
+                    principal.userId(), ref.fileId(), null, null, ref.displayName(),
+                    ActivityEventType.DOWNLOAD_FAILED, 0L, durationMs, "GET_" + result.outcome().name());
+            throw storageUnavailable();
+        }
+
+        ObjectStreamHandle handle = result.value();
+        String fallback = FilenameSanitizer.asciiFallback(ref.displayName());
+        String encodedUtf8 = URLEncoder.encode(ref.displayName(), StandardCharsets.UTF_8).replace("+", "%20");
+        String disposition = "attachment; filename=\"" + fallback + "\"; filename*=UTF-8''" + encodedUtf8;
+
+        final UUID ownerId = principal.userId();
+        StreamingResponseBody body = outputStream -> {
+            long streamedBytes = 0L;
+            boolean completedCleanly = false;
+            String errorCode = null;
+            try (ObjectStreamHandle autoClose = handle) {
+                byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+                int read;
+                while ((read = autoClose.inputStream().read(buffer)) != -1) {
+                    outputStream.write(buffer, 0, read);
+                    streamedBytes += read;
+                }
+                outputStream.flush();
+                completedCleanly = true;
+            } catch (Exception ex) {
+                errorCode = "STREAM_INTERRUPTED";
+                throw ex;
+            } finally {
+                // Zero DB writes per chunk; single isolated event recorded after stream closes.
+                long durationMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+                activityService.recordEventBestEffort(
+                        ownerId,
+                        ref.fileId(),
+                        null,
+                        null,
+                        ref.displayName(),
+                        completedCleanly
+                                ? ActivityEventType.DOWNLOAD_STREAM_COMPLETED
+                                : ActivityEventType.DOWNLOAD_FAILED,
+                        streamedBytes,
+                        durationMs,
+                        errorCode);
+            }
+        };
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(ref.contentType()))
+                .contentLength(ref.sizeBytes())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .body(body);
+    }
+
+    record DownloadUrlRequest(UUID versionId) {
+    }
+
+    record DownloadUrlResponse(
+            String downloadUrl,
+            String method,
+            java.time.Instant expiresAt,
+            String filename,
+            String contentType,
+            long sizeBytes
+    ) {
+        @Override
+        public String toString() {
+            return "DownloadUrlResponse{method='" + method + "', expiresAt=" + expiresAt + ", downloadUrl=[REDACTED]}";
+        }
+    }
+
+    /**
+     * Issues a short-lived (<= 5 min) SigV4 pre-signed GET URL for the authenticated owner.
+     * Note: once issued, a pre-signed URL may remain usable until expiry after access changes.
+     * Records {@code DOWNLOAD_URL_ISSUED} — never counted as a completed download.
+     */
+    @PostMapping("/{fileId}/download-url")
+    ResponseEntity<DownloadUrlResponse> issueDownloadUrl(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId,
+            @RequestParam(value = "versionId", required = false) UUID queryVersionId,
+            @RequestBody(required = false) DownloadUrlRequest body) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+
+        if (!authService.isUserActive(principal.userId())) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN, "account-disabled", "Account Disabled",
+                    "This account is not active.", "ACCOUNT_DISABLED");
+        }
+
+        StorageProperties props = storagePropertiesProvider.getIfAvailable();
+        StorageUrlSigner signer = urlSignerProvider.getIfAvailable();
+        if (props == null || !props.directDownloadsEnabled() || signer == null) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT, "direct-download-disabled", "Direct Downloads Unavailable",
+                    "Direct pre-signed downloads are disabled. Use the standard download endpoint.",
+                    "DIRECT_TRANSFER_DISABLED");
+        }
+
+        UUID requestedVersionId = queryVersionId != null
+                ? queryVersionId
+                : (body != null ? body.versionId() : null);
+
+        FileDownloadRef ref = requestedVersionId != null
+                ? fileLifecycleService.getDownloadInfoForVersion(principal.userId(), fileId, requestedVersionId)
+                : fileLifecycleService.getActiveDownloadInfo(principal.userId(), fileId);
+
+        StorageUrlSigner.PresignedRequest signed = signer.presignDownload(
+                ref.objectKey(),
+                ref.displayName(),
+                ref.contentType(),
+                S3UrlSignerAdapter.MAX_DOWNLOAD_TTL);
+
+        // Record URL issuance strictly WITHOUT bytesTransferred or completion claims.
+        activityService.recordEventBestEffort(
+                principal.userId(),
+                ref.fileId(),
+                requestedVersionId,
+                null,
+                ref.displayName(),
+                ActivityEventType.DOWNLOAD_URL_ISSUED,
+                null,
+                null,
+                null);
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Pragma", "no-cache")
+                .body(new DownloadUrlResponse(
+                        signed.url().toString(),
+                        signed.method(),
+                        signed.expiresAt(),
+                        ref.displayName(),
+                        ref.contentType(),
+                        ref.sizeBytes()));
+    }
+
+    record RenameFileRequest(
+            @NotBlank(message = "Display name is required.")
+            @Size(max = 255, message = "Display name must not exceed 255 characters.")
+            String displayName
+    ) {
+    }
+
+    @PatchMapping("/{fileId}")
+    ResponseEntity<FileMetadataDto> renameFile(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId,
+            @Valid @RequestBody RenameFileRequest request,
+            @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        FileMetadataDto updated = fileLifecycleService.renameFile(
+                principal.userId(), fileId, request.displayName(), ifMatch);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.ETAG, "\"v" + updated.lockVersion() + "\"")
+                .body(updated);
+    }
+
+    @DeleteMapping("/{fileId}")
+    ResponseEntity<Void> softDeleteFile(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId,
+            @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        fileLifecycleService.softDeleteFile(principal.userId(), fileId, ifMatch);
+        return ResponseEntity.noContent().build();
+    }
+
+    private static ApiException storageUnavailable() {
+        return new ApiException(
+                HttpStatus.SERVICE_UNAVAILABLE, "storage-unavailable", "Storage Unavailable",
+                "Object storage is temporarily unavailable. Please try again later.", "STORAGE_UNAVAILABLE");
+    }
+}

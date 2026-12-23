@@ -1,0 +1,89 @@
+# Local development infrastructure for OBSTRIX.
+# Uses pinned, compatibility-verified images: PostgreSQL 17.12 Alpine + SeaweedFS 4.58.
+# All exposed ports bind strictly to 127.0.0.1 (localhost only — never public interfaces).
+# Uses isolated project name, volumes, network, and non-conflicting host ports (5442, 9333).
+# Copy .env.example to .env and fill in local-only random values before running.
+
+name: obstrix-dev
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-obstrix}
+      POSTGRES_USER: ${POSTGRES_USER:-obstrix_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5442}:5432"
+    volumes:
+      - obstrix_dev_postgres_data:/var/lib/postgresql/data
+    networks:
+      - obstrix_dev_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    restart: unless-stopped
+    command: ["mini", "-dir=/data", "-s3.port=8333"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}
+    ports:
+      # Only the S3 API port is exposed on localhost; no admin UI ports exposed.
+      - "127.0.0.1:${S3_PORT:-9333}:8333"
+    volumes:
+      - obstrix_dev_seaweedfs_data:/data
+    networks:
+      - obstrix_dev_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S --spider http://127.0.0.1:8333/ 2>&1 | grep -qE 'HTTP/[0-9.]+ (200|403)'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  clamav:
+    image: clamav/clamav:1.5.5-debian-unprivileged
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 2g
+    environment:
+      CLAMAV_NO_CLAMD: "false"
+      CLAMAV_NO_FRESHCLAMD: "false"
+      FRESHCLAM_CHECKS: ${FRESHCLAM_CHECKS:-12}
+      CLAMD_CONF_TCPSocket: "3310"
+      CLAMD_CONF_TCPAddr: "0.0.0.0"
+      CLAMD_CONF_StreamMaxLength: "1100M"
+      CLAMD_CONF_MaxFileSize: "1100M"
+      CLAMD_CONF_MaxScanSize: "1200M"
+      CLAMD_CONF_MaxRecursion: "16"
+      CLAMD_CONF_MaxFiles: "10000"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_ReadTimeout: "300"
+      CLAMD_CONF_CommandReadTimeout: "30"
+    ports:
+      # Loopback-only for local Spring Boot host dev; never bind publicly.
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - obstrix_dev_clamav_data:/var/lib/clamav
+    networks:
+      - obstrix_dev_net
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --config-file=/run/clamav/clamd.conf --ping=1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+volumes:
+  obstrix_dev_postgres_data:
+  obstrix_dev_seaweedfs_data:
+  obstrix_dev_clamav_data:
+
+networks:
+  obstrix_dev_net:
+    driver: bridge

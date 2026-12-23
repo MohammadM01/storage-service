@@ -1,0 +1,16 @@
+# Exclude local build output, IDE files, VCS metadata, and secrets
+.git
+.gitignore
+.mvn/timing.properties
+target/
+*.log
+*.tmp
+.vscode/
+.idea/
+*.iml
+.env
+.env.*
+src/test/
+README.md
+Dockerfile
+.dockerignore

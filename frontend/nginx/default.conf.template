@@ -1,0 +1,200 @@
+# ==============================================================================
+# OBSTRIX App Server — Same-origin SPA + streaming /api reverse proxy
+# ==============================================================================
+server {
+    listen ${OBSTRIX_HTTP_PORT};
+    listen [::]:${OBSTRIX_HTTP_PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Baseline security headers (repeated in locations that override add_header).
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+    # Container liveness endpoint (never touches backend).
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Block Spring Boot Actuator management endpoints from public edge access.
+    location ^~ /actuator/ {
+        return 403;
+    }
+
+    # Proxied simple uploads & new versions (<= 100 MiB): disable request/response buffering.
+    location = /api/v1/files {
+        client_max_body_size 102m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    location ~ ^/api/v1/files/[^/]+/versions$ {
+        client_max_body_size 102m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Proxied multipart chunk upload fallback (default 8 MiB parts, cap 32 MiB).
+    location ~ ^/api/v1/uploads/multipart/[^/]+/parts/[0-9]+$ {
+        client_max_body_size 32m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Streaming file downloads, version downloads, and revocable public share links.
+    location ~ ^/api/v1/(files/[^/]+(/versions/[^/]+)?/content|public/shares/[^/]+)$ {
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # General JSON control-plane API routes.
+    location /api/ {
+        client_max_body_size 2m;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Immutable caching for content-hashed Vite build assets.
+    location ^~ /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        try_files $uri =404;
+    }
+
+    # Never serve stale index.html after a new release.
+    location = /index.html {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    }
+
+    # React SPA fallback routing and refresh support.
+    location / {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# ==============================================================================
+# OBSTRIX Storage Gateway — Browser-reachable signed S3 object transfers ONLY
+# Preserves Host, raw URI, and query string byte-for-byte for AWS SigV4.
+# Blocks bucket listing, master/filer/metrics, and non-object requests.
+# ==============================================================================
+server {
+    listen ${OBSTRIX_STORAGE_PROXY_PORT};
+    listen [::]:${OBSTRIX_STORAGE_PROXY_PORT};
+    server_name _;
+
+    add_header X-Content-Type-Options "nosniff" always;
+
+    # Allow only object-level GET/PUT/HEAD/OPTIONS inside the configured private bucket.
+    location ~ ^/${S3_BUCKET}/.+ {
+        limit_except GET PUT HEAD OPTIONS {
+            deny all;
+        }
+
+        client_max_body_size 32m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        # Preserve exact signed Host (+ port) and avoid URI rewriting so SigV4 validates.
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+
+        proxy_pass ${SEAWEEDFS_UPSTREAM};
+    }
+
+    # Deny bucket root listing, other buckets, and any admin/master/filer/metrics paths.
+    location / {
+        return 403;
+    }
+}

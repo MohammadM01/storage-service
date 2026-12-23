@@ -1,0 +1,194 @@
+# ==============================================================================
+# OBSTRIX — Isolated Public Demo Edge Proxy (Cloudflare Quick Tunnel Safe)
+# Single HTTP origin on 127.0.0.1:8190 -> forwarded via ONE tunnel.
+# Direct browser-to-storage transfers are disabled; SeaweedFS stays 100% private.
+# ==============================================================================
+
+# Preserve X-Forwarded-Proto ONLY for valid values passed by the local cloudflared hop.
+map $http_x_forwarded_proto $obstrix_forwarded_proto {
+    "https"  "https";
+    "http"   "http";
+    default  $scheme;
+}
+
+# Conservative per-client rate & concurrency limits suitable for a single demo host.
+limit_req_zone  $binary_remote_addr zone=demo_api:10m   rate=15r/s;
+limit_req_zone  $binary_remote_addr zone=demo_login:10m rate=10r/m;
+limit_conn_zone $binary_remote_addr zone=demo_conn:10m;
+limit_req_status  429;
+limit_conn_status 429;
+
+server {
+    listen ${OBSTRIX_HTTP_PORT};
+    listen [::]:${OBSTRIX_HTTP_PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    limit_conn demo_conn 30;
+
+    # Strict CSP — no external storage origin required because direct transfers are disabled.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Block Spring Boot Actuator management endpoints from public tunnel access.
+    location ^~ /actuator/ {
+        return 403;
+    }
+
+    # Login endpoint rate-limited strictly at edge + inside Spring Boot.
+    location = /api/v1/auth/login {
+        limit_req zone=demo_login burst=5 nodelay;
+        client_max_body_size 16k;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Proxied simple uploads & new versions — capped at 95 MB (safely under Cloudflare 100 MB limit).
+    location = /api/v1/files {
+        limit_req zone=demo_api burst=20 nodelay;
+        client_max_body_size 95m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 95s;
+        proxy_send_timeout 95s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    location ~ ^/api/v1/files/[^/]+/versions$ {
+        limit_req zone=demo_api burst=20 nodelay;
+        client_max_body_size 95m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 95s;
+        proxy_send_timeout 95s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Proxied multipart chunk uploads (8 MiB default parts fit well under Cloudflare 100 MB limit).
+    location ~ ^/api/v1/uploads/multipart/[^/]+/parts/[0-9]+$ {
+        limit_req zone=demo_api burst=20 nodelay;
+        client_max_body_size 16m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 95s;
+        proxy_send_timeout 95s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Streaming downloads & revocable public share links (bounded under Cloudflare ~100s timeout).
+    location ~ ^/api/v1/(files/[^/]+(/versions/[^/]+)?/content|public/shares/[^/]+)$ {
+        limit_req zone=demo_api burst=20 nodelay;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 95s;
+        proxy_send_timeout 95s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # General JSON control-plane API routes.
+    location /api/ {
+        limit_req zone=demo_api burst=30 nodelay;
+        client_max_body_size 2m;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $obstrix_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    location ^~ /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    location / {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        try_files $uri $uri/ /index.html;
+    }
+}
