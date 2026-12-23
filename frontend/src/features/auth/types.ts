@@ -94,3 +94,52 @@ export interface MfaEnrollmentStart {
 export interface MfaRecoveryCodes {
   recoveryCodes: string[];
 }
+
+export type DeviceCategory = "DESKTOP" | "MOBILE" | "TABLET" | "UNKNOWN";
+export type SessionAuthMethod = "PASSWORD" | "MFA_TOTP" | "MFA_RECOVERY_CODE";
+
+export interface ActiveSessionItem {
+  sessionId: string;
+  current: boolean;
+  browserName: string;
+  browserVersion: string;
+  osName: string;
+  osVersion: string;
+  deviceCategory: DeviceCategory;
+  maskedIp: string;
+  authMethod: SessionAuthMethod;
+  loginAt: string;
+  lastActivityAt: string;
+  expiresAt: string;
+}
+
+export interface ActiveSessionsResponse {
+  activeCount: number;
+  sessions: ActiveSessionItem[];
+}
+
+export interface LoginHistoryItem {
+  eventId: string;
+  eventType: string;
+  outcome: "SUCCESS" | "FAILURE" | "INFO";
+  authMethod: SessionAuthMethod | null;
+  browserName: string;
+  osName: string;
+  deviceCategory: DeviceCategory;
+  maskedIp: string;
+  failureCode: string | null;
+  occurredAt: string;
+}
+
+export interface LoginHistoryPage {
+  items: LoginHistoryItem[];
+  page: number;
+  size: number;
+  totalItems: number;
+  totalPages: number;
+}
+
+export interface BulkRevokeResponse {
+  revokedCount: number;
+  currentSessionRevoked: boolean;
+}

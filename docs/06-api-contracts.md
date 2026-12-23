@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 07** — `63` active endpoints across `19` controllers; `3` account-deletion/recovery endpoints remain Deferred)
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 08** — `68` active endpoints across `20` controllers; `3` account-deletion/recovery endpoints remain Deferred)
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 
@@ -453,3 +453,14 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `POST` | `/api/v1/auth/mfa/verify` | Challenge Session *(CSRF, IP-limited)* | Completes 5-minute login challenge bound to `(userId, sessionId)` with OTP or single-use recovery code. Re-checks `REJECTED`/`SUSPENDED`, rotates session ID & CSRF token on success, and locks after `5` failed attempts (`429 MFA_CHALLENGE_LOCKED`). |
 
 - **Phase 07 error codes (RFC 9457, non-disclosing):** `MFA_ALREADY_ENABLED` (`409`), `MFA_NOT_ENABLED` (`409`), `MFA_NO_PENDING_ENROLLMENT` (`400`), `MFA_ENROLLMENT_EXPIRED` (`400`), `MFA_NOT_ELIGIBLE` (`403`), `MFA_UNAVAILABLE` (`503`), `INVALID_OTP` (`400`), `INVALID_RECOVERY_CODE` (`400`), `INVALID_MFA_CHALLENGE` (`401`), `MFA_CHALLENGE_LOCKED` (`429`), `INVALID_MFA_REQUEST` (`400`).
+
+### Device & Session Management (`UserSessionController` — `5`, Phase 08)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/auth/sessions` | Session | Lists caller's active, non-revoked sessions joined against `SPRING_SESSION` with opaque `sessionId`, `current` flag, browser/OS/device category, masked IP, auth method, login/last-activity/expiry times. |
+| `GET` | `/api/v1/auth/sessions/history` | Session | Paginated `login_history_events` (`page>=1`, `1<=size<=100`) covering success, failure, MFA, recovery code, logout, revocation, reset, and expiry events. |
+| `DELETE` | `/api/v1/auth/sessions/{publicSessionId}` | Session *(CSRF)* | Idempotently revokes one owned session (`404` missing/foreign; `409 USE_NORMAL_LOGOUT` for caller's current session). |
+| `POST` | `/api/v1/auth/sessions/revoke-others` | Session *(CSRF)* | Requires current password (+ OTP/recovery code if MFA enabled). Revokes all other sessions while preserving current; sends async email alert. |
+| `POST` | `/api/v1/auth/sessions/revoke-all` | Session *(CSRF)* | Requires current password (+ OTP/recovery code if MFA enabled). Revokes all sessions everywhere including current, clears cookie & pending MFA challenges; sends async email alert. |
+
+- **Phase 08 error codes (RFC 9457):** `SESSION_NOT_FOUND` (`404`), `SESSION_REVOKED` (`401`), `USE_NORMAL_LOGOUT` (`409`).

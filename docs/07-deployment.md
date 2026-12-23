@@ -9,7 +9,7 @@
 | Service | Image | Network(s) | Exposed Host Port (Local Verify) | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | `nginx/nginx-unprivileged:1.30.9-alpine` | `obstrix_edge_net` | `127.0.0.1:8188`, `127.0.0.1:9334` | Serves Vite SPA, proxies `/api/*` streaming, exposes locked-down S3 object gateway (`GET`/`PUT`/`HEAD`/`OPTIONS` on `/${S3_BUCKET}/*` only) |
-| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V17`, Spring Session JDBC, Spring Mail, TOTP MFA, local `S3Presigner`, background & malware scan workers |
+| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V18`, Spring Session JDBC, Spring Mail, TOTP MFA, device/session management, local `S3Presigner`, background & malware scan workers |
 | `postgres` | `postgres:17.12-alpine` | `obstrix_data_net` (`internal: true`) | **None** | Metadata, sessions, quotas, sharing hashes, scan state, background jobs (`obstrix_deploy_postgres_data`) |
 | `seaweedfs` | `chrislusf/seaweedfs:4.58` | `obstrix_data_net`, `obstrix_edge_net` | **None** | Private S3-compatible object storage (`obstrix_deploy_seaweedfs_data`) |
 | `clamav` | `clamav/clamav:1.5.5-debian-unprivileged` | `obstrix_scanner_net` (`internal: true`), `obstrix_scanner_egress_net` | **None** | Streaming `INSTREAM` antivirus daemon + FreshClam signature updates (`obstrix_deploy_clamav_data`; `~1 GiB` RAM) |
@@ -90,6 +90,9 @@ function New-RandomHex([int]$Bytes = 24) {
 | `MFA_ENCRYPTION_KEY_ID` | `k1` | Active key identifier stored alongside each encrypted secret |
 | `MFA_ENCRYPTION_KEY` | *(Base64 32-byte key)* | Store strictly in secret manager, **never** inside PostgreSQL or Git |
 | `MFA_PREVIOUS_KEYS` | *(blank)* | Comma-separated `oldId:base64Key` entries during key rotation |
+| `SESSION_TRUSTED_PROXIES` | *(blank)* | Exact internal reverse-proxy IPs/CIDRs trusted for `X-Forwarded-For` |
+| `SESSION_LOGIN_HISTORY_RETENTION_DAYS` | `30` | Bounded cleanup retention for `login_history_events` |
+| `SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS` | `300` | Throttle interval for `user_sessions.last_activity_at` writes |
 | `ADMIN_BOOTSTRAP_EMAIL` | *(blank)* | Existing `ACTIVE`+`APPROVED`+**verified** user email (one-time only; never auto-verifies email) |
 
 ### MFA Encryption-Key Backup, Rotation & Lost-Device Recovery

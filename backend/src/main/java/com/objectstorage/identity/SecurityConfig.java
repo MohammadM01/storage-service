@@ -124,10 +124,13 @@ class SecurityConfig {
                                             CsrfTokenRepository csrfTokenRepository,
                                             SecurityContextRepository securityContextRepository,
                                             AuthService authService,
+                                            UserSessionService userSessionService,
+                                            IpAddressMasker ipAddressMasker,
                                             EmailVerificationProperties emailVerificationProperties,
                                             Clock clock) throws Exception {
         SessionValidationFilter sessionValidationFilter = new SessionValidationFilter(
-                authService, clock, problemDetailFactory, emailVerificationProperties.isRequired());
+                authService, userSessionService, ipAddressMasker, clock, problemDetailFactory,
+                emailVerificationProperties.isRequired());
 
         http
                 .authorizeHttpRequests(auth -> auth

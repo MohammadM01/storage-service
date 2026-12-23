@@ -127,6 +127,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   INVALID_MFA_CHALLENGE: "Your sign-in verification challenge expired or is invalid. Please sign in again.",
   MFA_CHALLENGE_LOCKED: "Too many failed attempts. Please sign in again to start a new challenge.",
   INVALID_MFA_REQUEST: "Provide either a 6-digit authenticator code or a recovery code.",
+  SESSION_NOT_FOUND: "This session could not be found or has already ended.",
+  SESSION_REVOKED: "This device session was signed out. Please sign in again.",
+  USE_NORMAL_LOGOUT: "Use the standard Sign out button to end your current device session.",
   STORAGE_UNAVAILABLE: "Object storage is temporarily unavailable. Please try again shortly.",
   INTERNAL_ERROR: "Something went wrong on our side. Please try again.",
 };

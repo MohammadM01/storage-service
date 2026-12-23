@@ -178,6 +178,11 @@ public class AdminUserManagementService {
                 WHERE user_id = ?
                 """, ts, ts, targetUserId);
 
+        jdbcTemplate.update("""
+                UPDATE user_sessions
+                SET revoked_at = GREATEST(created_at, ?), revocation_reason = 'ACCOUNT_REJECTED'
+                WHERE user_id = ? AND revoked_at IS NULL
+                """, ts, targetUserId);
         int sessionsInvalidated = invalidateAllSessionsForEmail(target.email());
         insertAudit(actorUserId, targetUserId, "REJECT",
                 target.approvalStatus(), "REJECTED", null, null, reason, now);
@@ -238,7 +243,12 @@ public class AdminUserManagementService {
                 WHERE user_id = ?
                 """, ts, ts, targetUserId);
 
-        // 1. Immediately delete all server-side Spring Sessions and invalidate pending MFA challenges.
+        // 1. Immediately delete all server-side Spring Sessions, mark user_sessions revoked, and invalidate pending MFA challenges.
+        jdbcTemplate.update("""
+                UPDATE user_sessions
+                SET revoked_at = GREATEST(created_at, ?), revocation_reason = 'ACCOUNT_SUSPENDED'
+                WHERE user_id = ? AND revoked_at IS NULL
+                """, ts, targetUserId);
         int sessionsInvalidated = invalidateAllSessionsForEmail(target.email());
         jdbcTemplate.update("""
                 UPDATE mfa_challenges

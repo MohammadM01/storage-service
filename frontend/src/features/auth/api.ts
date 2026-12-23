@@ -1,8 +1,11 @@
 import { apiClient } from "@/api/client";
 import type {
+  ActiveSessionsResponse,
   AuthUser,
+  BulkRevokeResponse,
   ConfirmEmailResponse,
   CredentialsInput,
+  LoginHistoryPage,
   LoginResponse,
   MfaEnrollmentStart,
   MfaRecoveryCodes,
@@ -122,4 +125,38 @@ export async function disableMfa(input: {
   recoveryCode?: string;
 }): Promise<void> {
   await apiClient.post("/api/v1/auth/mfa/disable", input);
+}
+
+export async function fetchActiveSessions(): Promise<ActiveSessionsResponse> {
+  const res = await apiClient.get<ActiveSessionsResponse>("/api/v1/auth/sessions");
+  return res.data;
+}
+
+export async function fetchLoginHistory(page = 1, size = 10): Promise<LoginHistoryPage> {
+  const res = await apiClient.get<LoginHistoryPage>("/api/v1/auth/sessions/history", {
+    params: { page, size },
+  });
+  return res.data;
+}
+
+export async function revokeSession(sessionId: string): Promise<void> {
+  await apiClient.delete(`/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export async function revokeOtherSessions(input: {
+  password: string;
+  otpCode?: string;
+  recoveryCode?: string;
+}): Promise<BulkRevokeResponse> {
+  const res = await apiClient.post<BulkRevokeResponse>("/api/v1/auth/sessions/revoke-others", input);
+  return res.data;
+}
+
+export async function revokeAllSessions(input: {
+  password: string;
+  otpCode?: string;
+  recoveryCode?: string;
+}): Promise<BulkRevokeResponse> {
+  const res = await apiClient.post<BulkRevokeResponse>("/api/v1/auth/sessions/revoke-all", input);
+  return res.data;
 }

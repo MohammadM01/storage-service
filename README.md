@@ -57,7 +57,7 @@ flowchart LR
     subgraph Internal["Private Docker Network (obstrix-dev / obstrix-deploy)"]
         Backend["Spring Boot 4 API (Java 21)\nModular Monolith + S3Presigner\n(:8081 dev / internal deploy)"]
         Workers["Durable Workers\nVerify · MalwareScan · Cleanup · Expiry"]
-        PG[("PostgreSQL 17.12\nFlyway V1–V17\n20 app + 2 session tables")]
+        PG[("PostgreSQL 17.12\nFlyway V1–V18\n22 app + 2 session tables")]
         S3[("SeaweedFS 4.58\nPrivate S3 Bucket\nUUID Object Keys")]
         ClamAV[("ClamAV 1.5.5\nclamd + FreshClam\nzINSTREAM :3310")]
     end
@@ -131,6 +131,7 @@ sequenceDiagram
 | Email Ownership Verification | Implemented | Spring Mail + Mailpit dev SMTP (`:1025`/`:8025`), email-first passwordless registration (`!UNSET!` until verified), `#token=` URL fragment links, 256-bit SHA-256 single-use tokens (`30m` TTL), `60s` cooldown + hourly/IP limits, atomic claim + session invalidation, admin approval gate |
 | Forgot Password & Recovery | Implemented | Purpose-separated `password_reset_tokens` (`V16`), verified/active accounts only, async anti-enumeration `202` + `15m` TTL + `#token=` fragment links, `60s` cooldown + hourly/IP limits, atomic reset + full session revocation + security notification email |
 | TOTP Two-Factor Auth (2FA) | Implemented | Optional RFC 6238 TOTP (`java-otp:1.0.0`, 6 digits, 30s, `±1` step), local browser QR (`qrcode`), AES-256-GCM encrypted secrets with user-bound AAD & key rotation (`MFA_ENCRYPTION_KEY`), atomic replay prevention, 10 single-use recovery codes, 5m session-bound challenges, audit trail (`V17`) |
+| Device & Session Management | Implemented | Opaque public session IDs (`V18`), local `uap-java` browser/OS/device parsing, trusted-proxy IP masking (`/24` & `/48`), remote revocation & bulk sign-out with MFA re-auth, anti-resurrection check, throttled activity timestamps, 30d paginated login history, deduplicated async sign-in/revocation emails |
 | Versioning & Recycle Bin | Implemented | Up to `5` retained immutable versions, `ETag`/`If-Match` (`412`), `7d` soft-delete retention, idempotent async purge (`202`) |
 | Quotas & Platform Budget | Implemented | `2 GiB` default per user, pessimistic row locks (`FOR NO KEY UPDATE`), disjoint 5-bucket accounting, global `platform_storage_config` cap |
 | Sharing & Activity Telemetry | Implemented | Hashed one-time share URLs, owner-scoped `My Activity`, admin analytics + append-only `admin_audit_logs` |
@@ -142,11 +143,11 @@ sequenceDiagram
 
 ## Database & Storage Architecture
 
-- **Flyway migrations:** `V1`–`V17` (all immutable and validated).
-- **Schema (`22` tables total):**
-  - `20` application tables: `users`, `recovery_tokens`, `email_verification_tokens`, `password_reset_tokens`, `user_mfa_totp`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_audit_events`, `storage_quotas`, `files`, `file_versions`, `upload_sessions`, `upload_parts`, `quota_reservations`, `share_links`, `background_jobs`, `analytics_metadata`, `activity_events`, `admin_audit_logs`, `platform_storage_config`.
+- **Flyway migrations:** `V1`–`V18` (all immutable and validated).
+- **Schema (`24` tables total):**
+  - `22` application tables: `users`, `recovery_tokens`, `email_verification_tokens`, `password_reset_tokens`, `user_mfa_totp`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_audit_events`, `user_sessions`, `login_history_events`, `storage_quotas`, `files`, `file_versions`, `upload_sessions`, `upload_parts`, `quota_reservations`, `share_links`, `background_jobs`, `analytics_metadata`, `activity_events`, `admin_audit_logs`, `platform_storage_config`.
   - `2` Spring Session JDBC tables: `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES`.
-- **REST API surface:** `63` endpoints across `19` controllers (`62` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`).
+- **REST API surface:** `68` endpoints across `20` controllers (`67` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`).
 - **Storage layout:** Generated immutable keys (`objects/{ownerUserId}/{fileId}/{versionId}`) in a private S3-compatible bucket. Zero anonymous bucket access.
 
 ---
@@ -171,9 +172,9 @@ Verified directly from `backend/pom.xml`, `frontend/package.json`, and `compose.
 
 | Layer | Technologies & Versions |
 | :--- | :--- |
-| **Backend** | Java `21` LTS (Eclipse Temurin), Spring Boot `4.2.1`, Spring Security `7.2.1`, Spring Session JDBC, Spring Data JPA, Flyway, AWS SDK for Java v2 `2.61.4` (`s3`, `apache5-client`), BouncyCastle `1.87` (Argon2id), Apache Tika Core `4.3.0`, `java-otp` `1.0.0` (RFC 6238 TOTP) |
+| **Backend** | Java `21` LTS (Eclipse Temurin), Spring Boot `4.2.1`, Spring Security `7.2.1`, Spring Session JDBC, Spring Data JPA, Flyway, AWS SDK for Java v2 `2.61.4` (`s3`, `apache5-client`), BouncyCastle `1.87` (Argon2id), Apache Tika Core `4.3.0`, `java-otp` `1.0.0` (RFC 6238 TOTP), `uap-java` `1.6.1` (local UA parsing) |
 | **Frontend** | React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.4`, Tailwind CSS `4.3.5`, Radix UI primitives, TanStack Query `5.108.9`, Axios `1.22.0`, Recharts `3.11.3`, `@noble/hashes` `2.5.1`, `qrcode` `1.5.4`, Sonner `2.0.8`, Lucide React `1.94.0` |
-| **Data & Security Infra** | PostgreSQL `17.12-alpine` (`V1`–`V17`), SeaweedFS `4.58`, ClamAV `1.5.5-debian-unprivileged`, Mailpit `v1.35.1` (dev SMTP `:1025` / UI `:8025`) |
+| **Data & Security Infra** | PostgreSQL `17.12-alpine` (`V1`–`V18`), SeaweedFS `4.58`, ClamAV `1.5.5-debian-unprivileged`, Mailpit `v1.35.1` (dev SMTP `:1025` / UI `:8025`) |
 | **Packaging & Proxy** | Docker Compose (`compose.yaml`, `compose.deploy.yaml`, `compose.demo.yaml`, `compose.https.yaml`), `nginx/nginx-unprivileged:1.30.9-alpine` |
 | **Testing** | JUnit Jupiter, Mockito, Testcontainers `2.0.5` (PostgreSQL + SeaweedFS) |
 

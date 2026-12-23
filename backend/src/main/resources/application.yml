@@ -143,6 +143,16 @@ app:
     cleanup-batch-size: ${MFA_CLEANUP_BATCH_SIZE:500}
     cleanup-retention-hours: ${MFA_CLEANUP_RETENTION_HOURS:2}
     cleanup-interval-ms: ${MFA_CLEANUP_INTERVAL_MS:900000}
+  sessions:
+    activity-update-interval-seconds: ${SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS:300}
+    login-history-retention-days: ${SESSION_LOGIN_HISTORY_RETENTION_DAYS:30}
+    revoked-session-retention-days: ${SESSION_REVOKED_RETENTION_DAYS:7}
+    cleanup-batch-size: ${SESSION_METADATA_CLEANUP_BATCH_SIZE:500}
+    cleanup-interval-ms: ${SESSION_METADATA_CLEANUP_INTERVAL_MS:900000}
+    signin-notice-dedup-minutes: ${SESSION_SIGNIN_NOTICE_DEDUP_MINUTES:15}
+    signin-notice-max-per-hour: ${SESSION_SIGNIN_NOTICE_MAX_PER_HOUR:5}
+    trusted-proxies: ${SESSION_TRUSTED_PROXIES:}
+    notifications-enabled: ${SESSION_NOTIFICATIONS_ENABLED:true}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

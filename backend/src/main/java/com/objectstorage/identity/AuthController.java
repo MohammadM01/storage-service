@@ -57,6 +57,8 @@ class AuthController {
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final AuthService authService;
     private final MfaService mfaService;
+    private final UserSessionService userSessionService;
+    private final IpAddressMasker ipAddressMasker;
     private final InMemoryRateLimiter rateLimiter;
     private final Clock clock;
     private final ProblemDetailFactory problemDetailFactory;
@@ -70,6 +72,8 @@ class AuthController {
                    SessionAuthenticationStrategy sessionAuthenticationStrategy,
                    AuthService authService,
                    MfaService mfaService,
+                   UserSessionService userSessionService,
+                   IpAddressMasker ipAddressMasker,
                    InMemoryRateLimiter rateLimiter,
                    Clock clock,
                    ProblemDetailFactory problemDetailFactory,
@@ -82,6 +86,8 @@ class AuthController {
         this.sessionAuthenticationStrategy = Objects.requireNonNull(sessionAuthenticationStrategy);
         this.authService = Objects.requireNonNull(authService);
         this.mfaService = Objects.requireNonNull(mfaService);
+        this.userSessionService = Objects.requireNonNull(userSessionService);
+        this.ipAddressMasker = Objects.requireNonNull(ipAddressMasker);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.clock = Objects.requireNonNull(clock);
         this.problemDetailFactory = Objects.requireNonNull(problemDetailFactory);
@@ -157,6 +163,8 @@ class AuthController {
             throw new RateLimitExceededException(emailPermit.retryAfterSeconds());
         }
 
+        String maskedIp = ipAddressMasker.resolveAndMask(httpRequest);
+        String userAgent = httpRequest.getHeader("User-Agent");
         Authentication authenticated;
         try {
             authenticated = authenticationManager.authenticate(
@@ -164,6 +172,7 @@ class AuthController {
         } catch (AuthenticationException ex) {
             rateLimiter.completeFailure(ipPermit);
             rateLimiter.completeFailure(emailPermit);
+            userSessionService.recordFailedLogin(request.email(), userAgent, maskedIp, "INVALID_CREDENTIALS");
             problemDetailFactory.writeResponse(
                     httpRequest,
                     httpResponse,
@@ -188,6 +197,7 @@ class AuthController {
 
         // Only reveal approval/suspension state strictly AFTER successful Argon2id credential verification.
         if (details.approvalStatus() == ApprovalStatus.REJECTED) {
+            userSessionService.recordFailedLoginForUser(details.userId(), userAgent, maskedIp, "ACCOUNT_REJECTED");
             problemDetailFactory.writeResponse(
                     httpRequest,
                     httpResponse,
@@ -199,6 +209,7 @@ class AuthController {
             return null;
         }
         if (details.approvalStatus() == ApprovalStatus.SUSPENDED) {
+            userSessionService.recordFailedLoginForUser(details.userId(), userAgent, maskedIp, "ACCOUNT_SUSPENDED");
             problemDetailFactory.writeResponse(
                     httpRequest,
                     httpResponse,
@@ -235,9 +246,17 @@ class AuthController {
         sessionAuthenticationStrategy.onAuthentication(sessionAuth, httpRequest, httpResponse);
 
         HttpSession session = httpRequest.getSession(true);
-        session.setAttribute(
-                SessionValidationFilter.ABSOLUTE_EXPIRES_AT_ATTR,
-                clock.instant().plus(ABSOLUTE_SESSION_LIFETIME));
+        Instant absoluteExpiresAt = clock.instant().plus(ABSOLUTE_SESSION_LIFETIME);
+        session.setAttribute(SessionValidationFilter.ABSOLUTE_EXPIRES_AT_ATTR, absoluteExpiresAt);
+        UUID publicSessionId = userSessionService.registerAuthenticatedSession(
+                details.userId(),
+                details.email(),
+                session.getId(),
+                UserSessionService.AuthMethod.PASSWORD,
+                absoluteExpiresAt,
+                userAgent,
+                maskedIp);
+        session.setAttribute(UserSessionService.PUBLIC_SESSION_ID_ATTR, publicSessionId);
 
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(sessionAuth);
@@ -297,6 +316,15 @@ class AuthController {
     ResponseEntity<Void> logout(Authentication authentication,
                                 HttpServletRequest httpRequest,
                                 HttpServletResponse httpResponse) {
+        HttpSession existingSession = httpRequest.getSession(false);
+        if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user
+                && existingSession != null) {
+            userSessionService.recordLogout(
+                    user.userId(),
+                    existingSession.getId(),
+                    httpRequest.getHeader("User-Agent"),
+                    ipAddressMasker.resolveAndMask(httpRequest));
+        }
         SecurityContextLogoutHandler logoutHandler = new SecurityContextLogoutHandler();
         logoutHandler.setInvalidateHttpSession(true);
         logoutHandler.setClearAuthentication(true);

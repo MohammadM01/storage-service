@@ -87,6 +87,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           toast.error("Your account has been suspended by an administrator.");
         } else if (err?.errorCode === "ACCOUNT_REJECTED") {
           toast.error("Your registration request was not approved.");
+        } else if (err?.errorCode === "SESSION_REVOKED") {
+          toast.info("This device session was signed out remotely. Please sign in again.");
         } else {
           toast.info("Your session has expired. Please sign in again.");
         }

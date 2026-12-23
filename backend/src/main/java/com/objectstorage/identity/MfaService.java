@@ -265,7 +265,7 @@ public class MfaService {
                 """, ts, matchedStep.getAsLong(), ts, userId);
 
         List<String> plaintextCodes = replaceRecoveryCodes(userId, now);
-        revokeOtherSessions(user.getEmail(), currentSessionId);
+        revokeOtherSessions(userId, user.getEmail(), currentSessionId);
         invalidateChallengesForUser(userId);
         insertAudit(userId, "MFA_ENABLED", null, now);
         dispatchNotice(user.getEmail(), "Two-factor authentication enabled",
@@ -387,6 +387,32 @@ public class MfaService {
         return userId;
     }
 
+    /**
+     * Verifies a second factor (OTP or single-use recovery code) for sensitive authenticated
+     * actions such as bulk session revocation.
+     */
+    @Transactional(noRollbackFor = ApiException.class)
+    public void verifySecondFactorForSensitiveAction(UUID userId, String otpCode, String recoveryCode) {
+        ensureAvailable();
+        boolean hasOtp = otpCode != null && !otpCode.isBlank();
+        boolean hasRecovery = recoveryCode != null && !recoveryCode.isBlank();
+        if (hasOtp == hasRecovery) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-mfa-request",
+                    "Second Factor Required",
+                    "Provide either a 6-digit authenticator code or a valid recovery code.",
+                    "INVALID_MFA_REQUEST");
+        }
+        Instant now = nowMicros();
+        boolean verified = hasOtp
+                ? verifyTotpAtomic(userId, otpCode, now).verified()
+                : consumeRecoveryCodeAtomic(userId, recoveryCode, Timestamp.from(now));
+        if (!verified) {
+            insertAudit(userId, "MFA_CHALLENGE_FAILED",
+                    hasOtp ? "SENSITIVE_ACTION_INVALID_OTP" : "SENSITIVE_ACTION_INVALID_RECOVERY", now);
+            throw hasOtp ? invalidOtp() : invalidRecoveryCode();
+        }
+    }
+
     public RecoveryCodesDto regenerateRecoveryCodes(UUID userId, String rawPassword, String otpCode, String currentSessionId) {
         ensureAvailable();
         UserSnapshot user = requireEligibleVerifiedUserAndVerifyPassword(userId, rawPassword);
@@ -398,7 +424,7 @@ public class MfaService {
                 throw invalidOtp();
             }
             List<String> codes = replaceRecoveryCodes(userId, now);
-            revokeOtherSessions(user.email(), currentSessionId);
+            revokeOtherSessions(userId, user.email(), currentSessionId);
             insertAudit(userId, "RECOVERY_CODES_REGENERATED", null, now);
             dispatchNotice(user.email(), "MFA recovery codes regenerated",
                     "New two-factor recovery codes were generated. All previous recovery codes are now invalid.", now);
@@ -435,7 +461,7 @@ public class MfaService {
             jdbcTemplate.update("DELETE FROM mfa_recovery_codes WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM user_mfa_totp WHERE user_id = ?", userId);
             invalidateChallengesForUser(userId);
-            revokeOtherSessions(user.email(), currentSessionId);
+            revokeOtherSessions(userId, user.email(), currentSessionId);
             insertAudit(userId, "MFA_DISABLED", hasRecovery ? "VIA_RECOVERY_CODE" : "VIA_OTP", now);
             dispatchNotice(user.email(), "Two-factor authentication disabled",
                     "TOTP two-factor authentication was disabled on your OBSTRIX account.", now);
@@ -587,10 +613,21 @@ public class MfaService {
         return snapshot;
     }
 
-    private void revokeOtherSessions(String email, String currentSessionId) {
+    private void revokeOtherSessions(UUID userId, String email, String currentSessionId) {
+        Timestamp ts = Timestamp.from(nowMicros());
         if (currentSessionId == null || currentSessionId.isBlank()) {
+            jdbcTemplate.update("""
+                    UPDATE user_sessions
+                    SET revoked_at = GREATEST(created_at, ?), revocation_reason = 'MFA_SECURITY_CHANGE'
+                    WHERE user_id = ? AND revoked_at IS NULL
+                    """, ts, userId);
             jdbcTemplate.update("DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME = ?", email);
         } else {
+            jdbcTemplate.update("""
+                    UPDATE user_sessions
+                    SET revoked_at = GREATEST(created_at, ?), revocation_reason = 'MFA_SECURITY_CHANGE'
+                    WHERE user_id = ? AND revoked_at IS NULL AND spring_session_id <> ?
+                    """, ts, userId, currentSessionId);
             jdbcTemplate.update(
                     "DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME = ? AND SESSION_ID <> ?",
                     email, currentSessionId);

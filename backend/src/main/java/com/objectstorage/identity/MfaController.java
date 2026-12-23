@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -39,6 +40,8 @@ class MfaController {
 
     private final MfaService mfaService;
     private final AuthService authService;
+    private final UserSessionService userSessionService;
+    private final IpAddressMasker ipAddressMasker;
     private final SecurityContextRepository securityContextRepository;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final InMemoryRateLimiter rateLimiter;
@@ -47,6 +50,8 @@ class MfaController {
 
     MfaController(MfaService mfaService,
                   AuthService authService,
+                  UserSessionService userSessionService,
+                  IpAddressMasker ipAddressMasker,
                   SecurityContextRepository securityContextRepository,
                   SessionAuthenticationStrategy sessionAuthenticationStrategy,
                   InMemoryRateLimiter rateLimiter,
@@ -54,6 +59,8 @@ class MfaController {
                   Clock clock) {
         this.mfaService = Objects.requireNonNull(mfaService);
         this.authService = Objects.requireNonNull(authService);
+        this.userSessionService = Objects.requireNonNull(userSessionService);
+        this.ipAddressMasker = Objects.requireNonNull(ipAddressMasker);
         this.securityContextRepository = Objects.requireNonNull(securityContextRepository);
         this.sessionAuthenticationStrategy = Objects.requireNonNull(sessionAuthenticationStrategy);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
@@ -184,9 +191,20 @@ class MfaController {
         sessionAuthenticationStrategy.onAuthentication(sessionAuth, httpRequest, httpResponse);
 
         HttpSession newSession = httpRequest.getSession(true);
-        newSession.setAttribute(
-                SessionValidationFilter.ABSOLUTE_EXPIRES_AT_ATTR,
-                clock.instant().plus(AuthController.ABSOLUTE_SESSION_LIFETIME));
+        Instant absoluteExpiresAt = clock.instant().plus(AuthController.ABSOLUTE_SESSION_LIFETIME);
+        newSession.setAttribute(SessionValidationFilter.ABSOLUTE_EXPIRES_AT_ATTR, absoluteExpiresAt);
+        UserSessionService.AuthMethod authMethod = body.recoveryCode() != null && !body.recoveryCode().isBlank()
+                ? UserSessionService.AuthMethod.MFA_RECOVERY_CODE
+                : UserSessionService.AuthMethod.MFA_TOTP;
+        UUID publicSessionId = userSessionService.registerAuthenticatedSession(
+                u.userId(),
+                u.email(),
+                newSession.getId(),
+                authMethod,
+                absoluteExpiresAt,
+                httpRequest.getHeader("User-Agent"),
+                ipAddressMasker.resolveAndMask(httpRequest));
+        newSession.setAttribute(UserSessionService.PUBLIC_SESSION_ID_ATTR, publicSessionId);
 
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(sessionAuth);

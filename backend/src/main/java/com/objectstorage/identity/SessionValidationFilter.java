@@ -26,6 +26,8 @@ class SessionValidationFilter extends OncePerRequestFilter {
     static final String ABSOLUTE_EXPIRES_AT_ATTR = "objectstorage.session.absoluteExpiresAt";
 
     private final AuthService authService;
+    private final UserSessionService userSessionService;
+    private final IpAddressMasker ipAddressMasker;
     private final Clock clock;
     private final ProblemDetailFactory problemDetailFactory;
     private final boolean emailVerificationRequired;
@@ -33,14 +35,18 @@ class SessionValidationFilter extends OncePerRequestFilter {
     SessionValidationFilter(AuthService authService,
                             Clock clock,
                             ProblemDetailFactory problemDetailFactory) {
-        this(authService, clock, problemDetailFactory, false);
+        this(authService, null, null, clock, problemDetailFactory, false);
     }
 
     SessionValidationFilter(AuthService authService,
+                            UserSessionService userSessionService,
+                            IpAddressMasker ipAddressMasker,
                             Clock clock,
                             ProblemDetailFactory problemDetailFactory,
                             boolean emailVerificationRequired) {
         this.authService = Objects.requireNonNull(authService, "authService must not be null");
+        this.userSessionService = userSessionService;
+        this.ipAddressMasker = ipAddressMasker;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.problemDetailFactory = Objects.requireNonNull(
                 problemDetailFactory, "problemDetailFactory must not be null");
@@ -55,6 +61,11 @@ class SessionValidationFilter extends OncePerRequestFilter {
         if (auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof AuthenticatedUser user) {
             HttpSession session = request.getSession(false);
             if (isAbsoluteExpired(session)) {
+                if (userSessionService != null && session != null) {
+                    java.util.UUID pubId = session.getAttribute(UserSessionService.PUBLIC_SESSION_ID_ATTR) instanceof java.util.UUID u ? u : null;
+                    String maskedIp = ipAddressMasker != null ? ipAddressMasker.resolveAndMask(request) : "unknown";
+                    userSessionService.recordSessionExpired(user.userId(), pubId, session.getId(), request.getHeader("User-Agent"), maskedIp);
+                }
                 invalidateAndClear(session);
                 if (!isPublicAuthEntry(request)) {
                     problemDetailFactory.writeResponse(
@@ -68,6 +79,25 @@ class SessionValidationFilter extends OncePerRequestFilter {
                     return;
                 }
             } else {
+                // Enforce server-side revocation (blocking in-flight resurrection) and throttle last-activity updates.
+                if (userSessionService != null && session != null) {
+                    java.util.UUID pubId = session.getAttribute(UserSessionService.PUBLIC_SESSION_ID_ATTR) instanceof java.util.UUID u ? u : null;
+                    var touch = userSessionService.validateAndTouch(user.userId(), pubId, session.getId());
+                    if (!touch.allowed()) {
+                        invalidateAndClear(session);
+                        if (!isPublicAuthEntry(request)) {
+                            problemDetailFactory.writeResponse(
+                                    request,
+                                    response,
+                                    HttpStatus.UNAUTHORIZED,
+                                    "session-revoked",
+                                    "Session Revoked",
+                                    "This device session has been signed out. Please sign in again.",
+                                    "SESSION_REVOKED");
+                            return;
+                        }
+                    }
+                }
                 var stateOpt = authService.findSessionUserState(user.userId());
                 if (stateOpt.isEmpty()) {
                     invalidateAndClear(session);

@@ -27,6 +27,7 @@ import {
   regenerateMfaRecoveryCodes,
   startMfaEnrollment,
 } from "./api";
+import { DevicesSessionsSection } from "./DevicesSessionsSection";
 import type { MfaEnrollmentStart } from "./types";
 
 const MFA_STATUS_KEY = ["auth", "mfa", "status"] as const;
@@ -564,6 +565,8 @@ export function SecuritySettingsPage() {
           </ul>
         )}
       </section>
+
+      <DevicesSessionsSection mfaEnabled={status.enabled} />
     </div>
   );
 }
