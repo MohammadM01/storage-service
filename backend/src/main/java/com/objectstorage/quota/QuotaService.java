@@ -1,6 +1,7 @@
 package com.objectstorage.quota;
 
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.security.SecurityEventService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -37,6 +38,12 @@ public class QuotaService {
     private final QuotaReservationRepository reservationRepository;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
+    private SecurityEventService securityEventService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSecurityEventService(SecurityEventService securityEventService) {
+        this.securityEventService = securityEventService;
+    }
     private final long defaultQuotaBytes;
     private final long configuredPlatformBudgetBytes;
 
@@ -225,6 +232,10 @@ public class QuotaService {
         QuotaReservationEntity reservation =
                 QuotaReservationEntity.holdForUpload(userId, uploadId, bytes, now);
         reservationRepository.saveAndFlush(reservation);
+        if (securityEventService != null) {
+            long accounted = Math.max(0L, quota.getMaxQuotaBytes() - quota.getAvailableBytes());
+            securityEventService.checkQuotaThresholds(userId, accounted, quota.getMaxQuotaBytes());
+        }
         return new ReservationRef(reservation.getReservationId(), bytes);
     }
 

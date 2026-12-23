@@ -3,6 +3,7 @@ package com.objectstorage.sharing;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.security.SecurityEventService;
 import com.objectstorage.sharing.ShareService.CreateShareResult;
 import com.objectstorage.sharing.ShareService.ShareLinkPageDto;
 import jakarta.validation.Valid;
@@ -37,6 +38,12 @@ class ShareController {
 
     private final ShareService shareService;
     private final RateLimiter rateLimiter;
+    private SecurityEventService securityEventService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSecurityEventService(SecurityEventService securityEventService) {
+        this.securityEventService = securityEventService;
+    }
 
     ShareController(ShareService shareService, RateLimiter rateLimiter) {
         this.shareService = Objects.requireNonNull(shareService);
@@ -64,6 +71,9 @@ class ShareController {
         }
         CreateShareResult created = shareService.createShare(
                 principal.userId(), request.fileId(), request.versionId(), request.expiresIn());
+        if (securityEventService != null) {
+            securityEventService.evaluateSharingSpike(principal.userId(), null);
+        }
         // Never cache one-time raw sharing URL responses.
         return ResponseEntity.status(HttpStatus.CREATED)
                 .cacheControl(CacheControl.noStore())

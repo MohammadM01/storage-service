@@ -22,6 +22,7 @@ import { SecuritySettingsPage } from "@/features/auth/SecuritySettingsPage";
 import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage";
 import { FilesPage } from "@/features/files/FilesPage";
 import { TrashPage } from "@/features/files/TrashPage";
+import { NotificationsPage } from "@/features/notifications/NotificationsPage";
 import { SharesPage } from "@/features/shares/SharesPage";
 import { UploadProvider } from "@/features/uploads/UploadContext";
 import { AppLayout } from "@/layouts/AppLayout";
@@ -33,6 +34,7 @@ const AdminStoragePage = lazy(() => import("@/features/admin/AdminStoragePage"))
 const AdminTransfersPage = lazy(() => import("@/features/admin/AdminTransfersPage"));
 const AdminAuditPage = lazy(() => import("@/features/admin/AdminAuditPage"));
 const AdminHealthPage = lazy(() => import("@/features/admin/AdminHealthPage"));
+const AdminSecurityPage = lazy(() => import("@/features/admin/AdminSecurityPage"));
 
 function AdminFallback() {
   return (
@@ -90,6 +92,7 @@ export default function App() {
                       <Route path="/shares" element={<SharesPage />} />
                       <Route path="/activity" element={<ActivityPage />} />
                       <Route path="/trash" element={<TrashPage />} />
+                      <Route path="/notifications" element={<NotificationsPage />} />
                       <Route path="/settings/security" element={<SecuritySettingsPage />} />
 
                       <Route element={<AdminRoute />}>
@@ -139,6 +142,14 @@ export default function App() {
                             element={
                               <Suspense fallback={<AdminFallback />}>
                                 <AdminHealthPage />
+                              </Suspense>
+                            }
+                          />
+                          <Route
+                            path="security"
+                            element={
+                              <Suspense fallback={<AdminFallback />}>
+                                <AdminSecurityPage />
                               </Suspense>
                             }
                           />

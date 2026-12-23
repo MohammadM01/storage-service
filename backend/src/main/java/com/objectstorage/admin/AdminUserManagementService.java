@@ -45,7 +45,7 @@ public class AdminUserManagementService {
     static final int MAX_AUDIT_PAGE_SIZE = 100;
 
     private static final Set<String> VALID_AUDIT_ACTIONS = Set.of(
-            "APPROVE", "REJECT", "SUSPEND", "REACTIVATE", "QUOTA_UPDATE", "BULK_APPROVE");
+            "APPROVE", "REJECT", "SUSPEND", "REACTIVATE", "QUOTA_UPDATE", "BULK_APPROVE", "INCIDENT_UPDATE");
 
     private final JdbcTemplate jdbcTemplate;
     private final QuotaService quotaService;

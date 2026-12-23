@@ -101,6 +101,8 @@ app:
     hmac-secret: ${RATE_LIMIT_HMAC_SECRET:}
     # Disabled in serverless cloud mode so scheduled sweeps never block DB auto-suspend.
     cleanup-enabled: ${RATE_LIMIT_CLEANUP_ENABLED:false}
+  security-monitoring:
+    worker-enabled: ${SECURITY_MONITORING_WORKER_ENABLED:false}
   cleanup:
     enabled: ${CLEANUP_WORKER_ENABLED:false}
   multipart:

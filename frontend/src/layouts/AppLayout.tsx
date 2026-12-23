@@ -30,6 +30,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useQuery } from "@tanstack/react-query";
 import { ADMIN_QUERY_KEY, fetchAdminPendingCount } from "@/features/admin/api";
 import { useAuth } from "@/features/auth/AuthContext";
+import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { QuotaCard } from "@/features/quota/QuotaCard";
 import { useUploads } from "@/features/uploads/UploadContext";
 import { UploadDialog } from "@/features/uploads/UploadDialog";
@@ -43,7 +44,9 @@ function getPageTitle(pathname: string): string {
   if (pathname.startsWith("/shares")) return "Sharing Links";
   if (pathname.startsWith("/activity")) return "My Activity";
   if (pathname.startsWith("/trash")) return "Recycle Bin";
+  if (pathname.startsWith("/notifications")) return "Notifications";
   if (pathname.startsWith("/settings/security")) return "Security Settings";
+  if (pathname.startsWith("/admin/security")) return "Administration / Security";
   if (pathname.startsWith("/admin/users")) return "Administration / Users";
   if (pathname.startsWith("/admin/storage")) return "Administration / Storage";
   if (pathname.startsWith("/admin/transfers")) return "Administration / Transfers";
@@ -454,6 +457,8 @@ export function AppLayout() {
                 <span className="hidden sm:inline">Upload</span>
               </Button>
             )}
+
+            <NotificationBell />
 
             <div className="lg:hidden">
               <ThemeToggle />

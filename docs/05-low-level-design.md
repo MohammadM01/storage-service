@@ -549,3 +549,11 @@ Adds fail-closed antivirus scanning backed by pinned `clamav/clamav:1.5.5-debian
 - **Atomic SQL & rollback isolation:** Single-statement `INSERT ... ON CONFLICT DO UPDATE ... WHERE ... RETURNING` guarantees race-free initialization, zero negative balances, zero heap writes on rejected requests, and DB-clock synchronization (`clock_timestamp()`). Runs in `PROPAGATION_REQUIRES_NEW` so failed login attempts survive rolled-back business transactions.
 - **Fail-closed & observability:** Any `DataAccessException` increments `obstrix.rate_limit.decisions{outcome="error"}` and throws `RateLimitServiceUnavailableException` (`503 RATE_LIMITER_UNAVAILABLE`, `Retry-After: 5`) — never silently falls back to local counters. Emits `obstrix.rate_limit.decisions` and `obstrix.rate_limit.latency` Micrometer metrics with zero user/IP tags.
 - **Trusted proxy consistency:** All IP-keyed controllers (`Registration`, `Auth`, `EmailVerification`, `PasswordReset`, `Mfa`, `PublicShare`) resolve client IPs through `IpAddressMasker.resolveEffectiveIp(request)` (`SESSION_TRUSTED_PROXIES`).
+
+---
+
+## 19. OBSTRIX Phase 10 — Security Alerts, Monitoring & Notification Centre (`com.objectstorage.security`)
+
+- **Core service:** `SecurityEventService` runs in `PROPAGATION_REQUIRES_NEW` with atomic `INSERT ... ON CONFLICT (dedup_key)` deduplication (`occurrence_count++`), deterministic SQL-backed detection thresholds (no AI claims, no auto-suspension), owner-scoped notifications, and `SKIP LOCKED` durable `security_email_outbox` delivery with exponential backoff retries.
+- **Incident management:** Admins inspect 24h metrics, 7d/30d trends, and filterable incidents (`OPEN`, `INVESTIGATING`, `RESOLVED`, `FALSE_POSITIVE`). Every status change writes an immutable `admin_audit_logs` record (`INCIDENT_UPDATE`) while preserving original evidence & timestamps.
+- **Retention:** Bounded cleanup deletes aged `RESOLVED`/`FALSE_POSITIVE` events (`90d`), read notifications (`60d`), and completed outbox rows (`30d`), strictly preserving `OPEN` and `INVESTIGATING` incidents. Disabled in `application-cloud.yml` (`worker-enabled: false`) so serverless DB auto-suspend works.

@@ -160,6 +160,18 @@ app:
     cleanup-batch-size: ${RATE_LIMIT_CLEANUP_BATCH_SIZE:500}
     cleanup-interval-ms: ${RATE_LIMIT_CLEANUP_INTERVAL_MS:900000}
     unavailable-retry-after-seconds: ${RATE_LIMIT_UNAVAILABLE_RETRY_AFTER_SECONDS:5}
+  security-monitoring:
+    worker-enabled: ${SECURITY_MONITORING_WORKER_ENABLED:true}
+    failed-login-threshold: ${SEC_FAILED_LOGIN_THRESHOLD:5}
+    failed-mfa-threshold: ${SEC_FAILED_MFA_THRESHOLD:3}
+    password-reset-spike-threshold: ${SEC_PASSWORD_RESET_SPIKE_THRESHOLD:4}
+    download-spike-threshold: ${SEC_DOWNLOAD_SPIKE_THRESHOLD:50}
+    sharing-spike-threshold: ${SEC_SHARING_SPIKE_THRESHOLD:15}
+    event-retention-days: ${SEC_EVENT_RETENTION_DAYS:90}
+    read-notification-retention-days: ${SEC_READ_NOTIFICATION_RETENTION_DAYS:60}
+    outbox-retention-days: ${SEC_OUTBOX_RETENTION_DAYS:30}
+    outbox-interval-ms: ${SEC_OUTBOX_INTERVAL_MS:30000}
+    cleanup-interval-ms: ${SEC_CLEANUP_INTERVAL_MS:900000}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

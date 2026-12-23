@@ -1,6 +1,7 @@
 package com.objectstorage.identity;
 
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.security.SecurityEventService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +62,12 @@ public class PasswordResetService {
     private final PasswordHasher passwordHasher;
     private final Clock clock;
     private final Executor mailExecutor;
+    private SecurityEventService securityEventService;
+
+    @Autowired(required = false)
+    void setSecurityEventService(SecurityEventService securityEventService) {
+        this.securityEventService = securityEventService;
+    }
 
     @Autowired
     public PasswordResetService(PasswordResetTokenRepository tokenRepository,
@@ -211,13 +218,19 @@ public class PasswordResetService {
                     """, ts, userId);
             invalidateUnusedTokens(userId, ts);
             log.info("Password reset completed for userId={}; invalidated {} session(s).", userId, revokedSessions);
-            return new ChangedAccount(user.getEmail(), now);
+            return new ChangedAccount(userId, user.getEmail(), now);
         });
 
         if (changed == null) {
             throw invalidOrExpired();
         }
         dispatchAsync(() -> sendPasswordChangedSafely(changed.email(), changed.changedAt()));
+        if (securityEventService != null) {
+            securityEventService.recordSafely("PASSWORD_CHANGED", "INFO", "ACCOUNT", changed.userId(),
+                    null, null, null, "Account password updated via recovery link.", null,
+                    true, "Password changed", "Your password was updated and all previous sessions were signed out.",
+                    "/settings/security", false, false, null, null);
+        }
         return new ConfirmResult(
                 true,
                 "Your password has been updated. All existing sessions were signed out. Please sign in with your new password.");
@@ -390,6 +403,6 @@ public class PasswordResetService {
         }
     }
 
-    private record ChangedAccount(String email, Instant changedAt) {
+    private record ChangedAccount(UUID userId, String email, Instant changedAt) {
     }
 }

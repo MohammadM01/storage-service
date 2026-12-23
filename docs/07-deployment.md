@@ -9,7 +9,7 @@
 | Service | Image | Network(s) | Exposed Host Port (Local Verify) | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | `nginx/nginx-unprivileged:1.30.9-alpine` | `obstrix_edge_net` | `127.0.0.1:8188`, `127.0.0.1:9334` | Serves Vite SPA, proxies `/api/*` streaming, exposes locked-down S3 object gateway (`GET`/`PUT`/`HEAD`/`OPTIONS` on `/${S3_BUCKET}/*` only) |
-| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V19`, Spring Session JDBC, Spring Mail, TOTP MFA, device/session management, PostgreSQL rate limiting, local `S3Presigner`, background & malware scan workers |
+| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V20`, Spring Session JDBC, Spring Mail, TOTP MFA, device/session management, PostgreSQL rate limiting, security monitoring & notifications, local `S3Presigner`, background & malware scan workers |
 | `postgres` | `postgres:17.12-alpine` | `obstrix_data_net` (`internal: true`) | **None** | Metadata, sessions, quotas, sharing hashes, scan state, background jobs (`obstrix_deploy_postgres_data`) |
 | `seaweedfs` | `chrislusf/seaweedfs:4.58` | `obstrix_data_net`, `obstrix_edge_net` | **None** | Private S3-compatible object storage (`obstrix_deploy_seaweedfs_data`) |
 | `clamav` | `clamav/clamav:1.5.5-debian-unprivileged` | `obstrix_scanner_net` (`internal: true`), `obstrix_scanner_egress_net` | **None** | Streaming `INSTREAM` antivirus daemon + FreshClam signature updates (`obstrix_deploy_clamav_data`; `~1 GiB` RAM) |

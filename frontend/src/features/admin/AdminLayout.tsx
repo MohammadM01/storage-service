@@ -6,6 +6,7 @@ import {
   ClipboardList,
   HardDrive,
   HeartPulse,
+  ShieldAlert,
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,7 @@ const ADMIN_TABS = [
   { to: "/admin/storage", label: "Storage", icon: HardDrive, end: false },
   { to: "/admin/transfers", label: "Transfers", icon: Activity, end: false },
   { to: "/admin/audit", label: "Audit History", icon: ClipboardList, end: false },
+  { to: "/admin/security", label: "Security", icon: ShieldAlert, end: false },
   { to: "/admin/health", label: "System Health", icon: HeartPulse, end: false },
 ];
 

@@ -1,6 +1,7 @@
 package com.objectstorage.identity;
 
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.security.SecurityEventService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +56,12 @@ public class UserSessionService {
     private final SessionProperties properties;
     private final Clock clock;
     private final Executor mailExecutor;
+    private SecurityEventService securityEventService;
+
+    @Autowired(required = false)
+    void setSecurityEventService(SecurityEventService securityEventService) {
+        this.securityEventService = securityEventService;
+    }
 
     @Autowired
     public UserSessionService(JdbcTemplate jdbcTemplate,
@@ -240,6 +247,14 @@ public class UserSessionService {
         });
 
         maybeSendNewSignInAlert(userId, email, device, authMethod, safeIp, now);
+        if (securityEventService != null) {
+            securityEventService.recordSafely(
+                    loginEventType, "INFO", "ACCOUNT", userId, device.displayLabel(), safeIp, null,
+                    "New sign-in via " + authMethod.displayLabel() + " from " + device.displayLabel() + ".",
+                    null, true, "New sign-in to your account",
+                    device.displayLabel() + " (" + safeIp + ") signed in via " + authMethod.displayLabel() + ".",
+                    "/settings/security", false, false, null, null);
+        }
         return publicSessionId;
     }
 
@@ -260,6 +275,9 @@ public class UserSessionService {
                 insertHistoryEvent(user.getUserId(), null, "LOGIN_FAILED", "FAILURE",
                         null, device, maskedIp != null ? maskedIp : "unknown",
                         sanitizeCode(failureCode), nowMicros());
+                if (securityEventService != null) {
+                    securityEventService.evaluateFailedLoginThreshold(user.getUserId(), maskedIp, null);
+                }
             });
         } catch (RuntimeException ex) {
             log.debug("Failed to record LOGIN_FAILED event (reason={}).", ex.getClass().getSimpleName());
@@ -600,6 +618,14 @@ public class UserSessionService {
         }), 0);
 
         sendBulkRevocationNotice(user.email(), "Signed out of all other devices", revoked, maskedIp, now);
+        if (securityEventService != null) {
+            securityEventService.recordSafely(
+                    "BULK_SESSION_REVOCATION", "MEDIUM", "ACCOUNT", userId, actorDevice.displayLabel(), maskedIp, null,
+                    "Signed out " + revoked + " other device session(s).", null,
+                    true, "Signed out all other devices",
+                    revoked + " other active session(s) were signed out from " + actorDevice.displayLabel() + ".",
+                    "/settings/security", false, false, null, null);
+        }
         return new BulkRevokeResultDto(revoked, false);
     }
 
@@ -639,6 +665,14 @@ public class UserSessionService {
         }), 0);
 
         sendBulkRevocationNotice(user.email(), "Signed out of all devices everywhere", revoked, maskedIp, now);
+        if (securityEventService != null) {
+            securityEventService.recordSafely(
+                    "BULK_SESSION_REVOCATION", "HIGH", "ACCOUNT", userId, actorDevice.displayLabel(), maskedIp, null,
+                    "Signed out all devices everywhere (" + revoked + " session(s)).", null,
+                    true, "Signed out everywhere",
+                    "All active device sessions (" + revoked + ") were signed out.",
+                    "/settings/security", false, false, null, null);
+        }
         return new BulkRevokeResultDto(revoked, true);
     }
 

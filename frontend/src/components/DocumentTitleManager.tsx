@@ -16,12 +16,14 @@ const ROUTE_TITLES: Record<string, string> = {
   "/activity": "Activity · OBSTRIX",
   "/shares": "Shared Links · OBSTRIX",
   "/trash": "Recycle Bin · OBSTRIX",
+  "/notifications": "Notifications · OBSTRIX",
   "/settings/security": "Security Settings · OBSTRIX",
   "/admin": "Overview · OBSTRIX Admin",
   "/admin/users": "Users · OBSTRIX Admin",
   "/admin/storage": "Storage · OBSTRIX Admin",
   "/admin/transfers": "Transfers · OBSTRIX Admin",
   "/admin/audit": "Audit History · OBSTRIX Admin",
+  "/admin/security": "Security · OBSTRIX Admin",
   "/admin/health": "System Health · OBSTRIX Admin",
 };
 

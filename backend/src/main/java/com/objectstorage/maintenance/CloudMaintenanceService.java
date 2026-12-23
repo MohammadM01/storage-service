@@ -7,6 +7,7 @@ import com.objectstorage.identity.MfaService;
 import com.objectstorage.identity.PasswordResetService;
 import com.objectstorage.identity.PostgresRateLimiter;
 import com.objectstorage.identity.UserSessionService;
+import com.objectstorage.security.SecurityEventService;
 import com.objectstorage.upload.MultipartExpiryWorker;
 import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
 import com.objectstorage.upload.MultipartVerificationWorker;
@@ -35,6 +36,7 @@ public class CloudMaintenanceService {
     private final MfaService mfaService;
     private final UserSessionService userSessionService;
     private final ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider;
+    private final SecurityEventService securityEventService;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
 
@@ -46,6 +48,7 @@ public class CloudMaintenanceService {
                             MfaService mfaService,
                             UserSessionService userSessionService,
                             ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider,
+                            SecurityEventService securityEventService,
                             JdbcTemplate jdbcTemplate,
                             Clock clock) {
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
@@ -56,6 +59,7 @@ public class CloudMaintenanceService {
         this.mfaService = Objects.requireNonNull(mfaService);
         this.userSessionService = Objects.requireNonNull(userSessionService);
         this.postgresRateLimiterProvider = Objects.requireNonNull(postgresRateLimiterProvider);
+        this.securityEventService = Objects.requireNonNull(securityEventService);
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
         this.clock = Objects.requireNonNull(clock);
     }
@@ -72,7 +76,9 @@ public class CloudMaintenanceService {
             int expiredMfaRecordsDeleted,
             int expiredSessionMetadataDeleted,
             int expiredLoginHistoryDeleted,
-            int expiredRateLimitRecordsDeleted
+            int expiredRateLimitRecordsDeleted,
+            int securityEmailsSent,
+            int expiredSecurityRecordsDeleted
     ) {
     }
 
@@ -95,10 +101,13 @@ public class CloudMaintenanceService {
             var rlSummary = pgLimiter.cleanupExpiredRecordsBatch();
             rateLimitDeleted = rlSummary.deletedWindows() + rlSummary.deletedBuckets();
         }
+        var outboxSummary = securityEventService.processOutboxBatch();
+        var secCleanup = securityEventService.cleanupExpiredRecordsBatch();
         return new MaintenanceReport(
                 now, verifications, expiry, trashTransitioned, cleanup,
                 sessionsDeleted, verificationTokensDeleted, passwordResetTokensDeleted,
                 mfaRecordsDeleted, sessionCleanup.deletedUserSessions(), sessionCleanup.deletedLoginHistory(),
-                rateLimitDeleted);
+                rateLimitDeleted, outboxSummary.sent(),
+                secCleanup.deletedEvents() + secCleanup.deletedNotifications() + secCleanup.deletedOutbox());
     }
 }

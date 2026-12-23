@@ -1,6 +1,7 @@
 package com.objectstorage.identity;
 
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.security.SecurityEventService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,6 +59,12 @@ public class MfaService {
     private final MfaProperties properties;
     private final Clock clock;
     private final Executor mailExecutor;
+    private SecurityEventService securityEventService;
+
+    @Autowired(required = false)
+    void setSecurityEventService(SecurityEventService securityEventService) {
+        this.securityEventService = securityEventService;
+    }
 
     @Autowired
     public MfaService(JdbcTemplate jdbcTemplate,
@@ -639,6 +646,24 @@ public class MfaService {
                 INSERT INTO mfa_audit_events (event_id, user_id, event_type, detail_code, occurred_at)
                 VALUES (?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), userId, eventType, detailCode, Timestamp.from(now));
+        if (securityEventService != null) {
+            switch (eventType) {
+                case "MFA_ENABLED" -> securityEventService.recordSafely("MFA_ENABLED", "INFO", "ACCOUNT", userId,
+                        null, null, null, "Two-factor authentication enabled.", null,
+                        true, "Two-factor authentication enabled", "Your account is now protected with TOTP 2FA.",
+                        "/settings/security", false, false, null, null);
+                case "MFA_DISABLED" -> securityEventService.recordSafely("MFA_DISABLED", "MEDIUM", "ACCOUNT", userId,
+                        null, null, null, "Two-factor authentication disabled.", null,
+                        true, "Two-factor authentication disabled", "TOTP 2FA was turned off on your account.",
+                        "/settings/security", false, false, null, null);
+                case "RECOVERY_CODES_REGENERATED" -> securityEventService.recordSafely("RECOVERY_CODES_REGENERATED", "INFO", "ACCOUNT", userId,
+                        null, null, null, "MFA recovery codes regenerated.", null,
+                        true, "Recovery codes regenerated", "New recovery codes were generated; previous codes are invalid.",
+                        "/settings/security", false, false, null, null);
+                case "MFA_CHALLENGE_FAILED" -> securityEventService.evaluateFailedMfaThreshold(userId, null);
+                default -> {}
+            }
+        }
     }
 
     private void dispatchNotice(String email, String summary, String detail, Instant now) {

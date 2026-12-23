@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 08** — `68` active endpoints across `20` controllers; `3` account-deletion/recovery endpoints remain Deferred)
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 10** — `77` active endpoints across `22` controllers; `3` account-deletion/recovery endpoints remain Deferred)
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 
@@ -484,3 +484,15 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `/api/v1/admin/**` mutations | Token bucket | Admin actor (HMAC) | `60 / 1 min` burst+refill |
 
 - **Responses:** `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`, accurate `Retry-After` seconds); `503 Service Unavailable` (`RATE_LIMITER_UNAVAILABLE`, fail-closed on PostgreSQL outage, `Retry-After: 5`).
+
+### Notifications & Admin Security (`NotificationController` — `6`, `AdminSecurityController` — `3`, Phase 10)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/notifications` | Session | Paginated owner-scoped notifications (`unreadOnly`, `page`, `size`). |
+| `GET` | `/api/v1/notifications/unread-count` | Session | Caller's unread count for header bell badge. |
+| `POST` | `/api/v1/notifications/{id}/read` | Session *(CSRF)* | Mark owned notification read (`404` foreign/missing). |
+| `POST` | `/api/v1/notifications/read-all` | Session *(CSRF)* | Mark all caller's unread notifications read. |
+| `GET` / `PUT` | `/api/v1/notifications/preferences` | Session *(CSRF on PUT)* | Optional quota/suspicious email preferences; essential security alerts stay mandatory. |
+| `GET` | `/api/v1/admin/security/summary` | `ADMIN` | Last 24h KPIs + real 7d & 30d daily trend series. |
+| `GET` | `/api/v1/admin/security/events` | `ADMIN` | Filterable paginated security events & incidents. |
+| `PATCH` | `/api/v1/admin/security/events/{id}` | `ADMIN` *(CSRF)* | Update incident status (`OPEN`/`INVESTIGATING`/`RESOLVED`/`FALSE_POSITIVE`) + sanitized notes, logged to `admin_audit_logs`. |
