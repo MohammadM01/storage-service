@@ -38,6 +38,22 @@ spring:
       initialize-schema: never
       cleanup-cron: ${SESSION_CLEANUP_CRON:0 */15 * * * *}
 
+  mail:
+    host: ${SMTP_HOST:127.0.0.1}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: ${SMTP_AUTH:false}
+          starttls:
+            enable: ${SMTP_STARTTLS:false}
+          connectiontimeout: ${SMTP_CONNECT_TIMEOUT_MS:5000}
+          timeout: ${SMTP_READ_TIMEOUT_MS:5000}
+          writetimeout: ${SMTP_WRITE_TIMEOUT_MS:5000}
+
 storage:
   s3:
     enabled: ${STORAGE_S3_ENABLED:false}
@@ -90,6 +106,20 @@ app:
     enabled: ${REGISTRATION_ENABLED:true}
     approval-required: ${REGISTRATION_APPROVAL_REQUIRED:false}
     max-pending-accounts: ${REGISTRATION_MAX_PENDING_ACCOUNTS:500}
+  email-verification:
+    required: ${EMAIL_VERIFICATION_REQUIRED:true}
+    enabled: ${EMAIL_VERIFICATION_ENABLED:true}
+    token-ttl-minutes: ${EMAIL_VERIFICATION_TOKEN_TTL_MINUTES:30}
+    resend-cooldown-seconds: ${EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS:60}
+    max-resends-per-hour: ${EMAIL_VERIFICATION_MAX_RESENDS_PER_HOUR:5}
+    resend-ip-max-per-hour: ${EMAIL_VERIFICATION_RESEND_IP_MAX_PER_HOUR:20}
+    confirm-ip-max-per-15m: ${EMAIL_VERIFICATION_CONFIRM_IP_MAX_PER_15M:30}
+    token-cleanup-batch-size: ${EMAIL_VERIFICATION_CLEANUP_BATCH_SIZE:500}
+    token-cleanup-retention-hours: ${EMAIL_VERIFICATION_CLEANUP_RETENTION_HOURS:2}
+    cleanup-interval-ms: ${EMAIL_VERIFICATION_CLEANUP_INTERVAL_MS:900000}
+    from-address: ${EMAIL_FROM_ADDRESS:no-reply@obstrix.local}
+    from-name: ${EMAIL_FROM_NAME:OBSTRIX}
+    public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:5174}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

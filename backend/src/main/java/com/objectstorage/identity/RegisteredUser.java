@@ -13,13 +13,24 @@ public record RegisteredUser(
         String accountStatus,
         String approvalStatus,
         String role,
+        boolean emailVerified,
+        Instant emailVerifiedAt,
         Instant createdAt
 ) {
+    public RegisteredUser(UUID userId,
+                          String email,
+                          String accountStatus,
+                          String approvalStatus,
+                          String role,
+                          Instant createdAt) {
+        this(userId, email, accountStatus, approvalStatus, role, false, null, createdAt);
+    }
+
     public RegisteredUser(UUID userId, String email, String accountStatus, String role, Instant createdAt) {
-        this(userId, email, accountStatus, ApprovalStatus.APPROVED.name(), role, createdAt);
+        this(userId, email, accountStatus, ApprovalStatus.APPROVED.name(), role, false, null, createdAt);
     }
 
     public RegisteredUser(UUID userId, String email, String accountStatus, Instant createdAt) {
-        this(userId, email, accountStatus, ApprovalStatus.APPROVED.name(), UserRole.USER.name(), createdAt);
+        this(userId, email, accountStatus, ApprovalStatus.APPROVED.name(), UserRole.USER.name(), false, null, createdAt);
     }
 }

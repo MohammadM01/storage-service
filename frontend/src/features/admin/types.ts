@@ -175,6 +175,8 @@ export interface AdminUserRow {
   accountStatus: string;
   approvalStatus: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "SUSPENDED" | string;
   approvalUpdatedAt: string | null;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   role: string;
   createdAt: string;
   activeFileCount: number;

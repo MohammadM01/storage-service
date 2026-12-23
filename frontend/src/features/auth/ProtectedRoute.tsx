@@ -19,6 +19,10 @@ export function ProtectedRoute() {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 
+  if (!user?.emailVerified) {
+    return <Navigate to="/check-email" replace />;
+  }
+
   if (user?.approvalStatus === "PENDING_APPROVAL") {
     return <Navigate to="/pending-approval" replace />;
   }

@@ -16,7 +16,7 @@ import {
 } from "@/api/client";
 import { ApiClientError } from "@/lib/errors";
 import { fetchCurrentUser, loginUser, logoutUser, registerUser } from "./api";
-import type { AuthUser, CredentialsInput, RegisterResponse } from "./types";
+import type { AuthUser, CredentialsInput, RegisterInput, RegisterResponse } from "./types";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
@@ -24,7 +24,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   status: AuthStatus;
   login: (input: CredentialsInput) => Promise<AuthUser>;
-  register: (input: CredentialsInput) => Promise<RegisterResponse>;
+  register: (input: RegisterInput) => Promise<RegisterResponse>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<AuthUser | null>;
 }
@@ -108,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient]
   );
 
-  const register = useCallback(async (input: CredentialsInput): Promise<RegisterResponse> => {
+  const register = useCallback(async (input: RegisterInput): Promise<RegisterResponse> => {
     return registerUser(input);
   }, []);
 

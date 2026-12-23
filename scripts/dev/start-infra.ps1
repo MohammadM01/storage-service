@@ -68,7 +68,7 @@ test "`$verify_code" = "200" && echo "Bucket created and verified: $Bucket"
         Write-Warning "Bucket check returned exit $LASTEXITCODE; verify SeaweedFS logs if uploads fail."
     }
 
-    Write-Host "[OBSTRIX] Infrastructure ready: Postgres (:5442), SeaweedFS (:9333), ClamAV (:3310)." -ForegroundColor Green
+    Write-Host "[OBSTRIX] Infrastructure ready: Postgres (:5442), SeaweedFS (:9333), ClamAV (:3310), Mailpit SMTP (:1025) / UI (http://127.0.0.1:8025)." -ForegroundColor Green
 } finally {
     Pop-Location
 }

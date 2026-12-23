@@ -6,6 +6,8 @@ import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.file.FileLifecycleService;
 import com.objectstorage.quota.QuotaService;
 import com.objectstorage.quota.QuotaService.QuotaUpdateResult;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -49,15 +51,26 @@ public class AdminUserManagementService {
     private final QuotaService quotaService;
     private final FileLifecycleService fileLifecycleService;
     private final Clock clock;
+    private final boolean emailVerificationRequired;
 
     AdminUserManagementService(JdbcTemplate jdbcTemplate,
                                QuotaService quotaService,
                                FileLifecycleService fileLifecycleService,
                                Clock clock) {
+        this(jdbcTemplate, quotaService, fileLifecycleService, clock, false);
+    }
+
+    @Autowired
+    AdminUserManagementService(JdbcTemplate jdbcTemplate,
+                               QuotaService quotaService,
+                               FileLifecycleService fileLifecycleService,
+                               Clock clock,
+                               @Value("${app.email-verification.required:true}") boolean emailVerificationRequired) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
         this.quotaService = Objects.requireNonNull(quotaService);
         this.fileLifecycleService = Objects.requireNonNull(fileLifecycleService);
         this.clock = Objects.requireNonNull(clock);
+        this.emailVerificationRequired = emailVerificationRequired;
     }
 
     public record UserActionResult(
@@ -114,6 +127,10 @@ public class AdminUserManagementService {
         if (!"PENDING_APPROVAL".equals(target.approvalStatus())) {
             throw conflict("INVALID_APPROVAL_TRANSITION",
                     "Only accounts pending approval can be approved. Current status: " + target.approvalStatus());
+        }
+        if (emailVerificationRequired && !target.emailVerified()) {
+            throw conflict("EMAIL_NOT_VERIFIED",
+                    "Cannot approve this account until the user verifies their email address.");
         }
 
         Timestamp ts = Timestamp.from(now);
@@ -337,7 +354,7 @@ public class AdminUserManagementService {
 
         for (UUID targetId : sortedIds) {
             List<LockedUser> rows = jdbcTemplate.query("""
-                    SELECT user_id, email, account_status, approval_status, role
+                    SELECT user_id, email, account_status, approval_status, email_verified, role
                     FROM users
                     WHERE user_id = ?
                     FOR UPDATE
@@ -347,6 +364,7 @@ public class AdminUserManagementService {
                             rs.getString("email"),
                             rs.getString("account_status"),
                             rs.getString("approval_status"),
+                            rs.getBoolean("email_verified"),
                             rs.getString("role")),
                     targetId);
             if (rows.isEmpty()) {
@@ -367,6 +385,13 @@ public class AdminUserManagementService {
                         targetId,
                         "NOT_PENDING_APPROVAL",
                         "Account is " + target.approvalStatus() + " and cannot be bulk-approved."));
+                continue;
+            }
+            if (emailVerificationRequired && !target.emailVerified()) {
+                failures.add(new BulkApproveItemFailure(
+                        targetId,
+                        "EMAIL_NOT_VERIFIED",
+                        "Account email address has not been verified yet."));
                 continue;
             }
 
@@ -554,7 +579,7 @@ public class AdminUserManagementService {
 
     private LockedUser lockUserOrThrow(UUID userId) {
         List<LockedUser> rows = jdbcTemplate.query("""
-                SELECT user_id, email, account_status, approval_status, role
+                SELECT user_id, email, account_status, approval_status, email_verified, role
                 FROM users
                 WHERE user_id = ?
                 FOR UPDATE
@@ -564,6 +589,7 @@ public class AdminUserManagementService {
                         rs.getString("email"),
                         rs.getString("account_status"),
                         rs.getString("approval_status"),
+                        rs.getBoolean("email_verified"),
                         rs.getString("role")),
                 userId);
         if (rows.isEmpty()) {
@@ -579,6 +605,7 @@ public class AdminUserManagementService {
             String email,
             String accountStatus,
             String approvalStatus,
+            boolean emailVerified,
             String role
     ) {
     }

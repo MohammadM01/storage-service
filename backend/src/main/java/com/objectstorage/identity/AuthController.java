@@ -111,7 +111,13 @@ class AuthController {
         }
     }
 
-    record LoginResponse(UUID userId, String email, String accountStatus, String approvalStatus, String role) {
+    record LoginResponse(UUID userId,
+                         String email,
+                         String accountStatus,
+                         String approvalStatus,
+                         String role,
+                         boolean emailVerified,
+                         Instant emailVerifiedAt) {
     }
 
     record CurrentUserResponse(UUID userId,
@@ -119,6 +125,8 @@ class AuthController {
                                String accountStatus,
                                String approvalStatus,
                                String role,
+                               boolean emailVerified,
+                               Instant emailVerifiedAt,
                                Instant createdAt) {
     }
 
@@ -219,7 +227,9 @@ class AuthController {
                 details.email(),
                 AccountStatus.ACTIVE.name(),
                 details.approvalStatus().name(),
-                details.role().name()));
+                details.role().name(),
+                details.emailVerified(),
+                details.emailVerifiedAt()));
     }
 
     @GetMapping("/me")
@@ -256,7 +266,8 @@ class AuthController {
         }
         RegisteredUser u = summary.get();
         return ResponseEntity.ok(new CurrentUserResponse(
-                u.userId(), u.email(), u.accountStatus(), u.approvalStatus(), u.role(), u.createdAt()));
+                u.userId(), u.email(), u.accountStatus(), u.approvalStatus(),
+                u.role(), u.emailVerified(), u.emailVerifiedAt(), u.createdAt()));
     }
 
     @PostMapping("/logout")

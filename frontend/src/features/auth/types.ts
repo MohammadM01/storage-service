@@ -7,6 +7,8 @@ export interface AuthUser {
   accountStatus: string;
   approvalStatus: ApprovalStatus;
   role: UserRole;
+  emailVerified: boolean;
+  emailVerifiedAt?: string | null;
   createdAt?: string;
 }
 
@@ -15,12 +17,19 @@ export interface CredentialsInput {
   password: string;
 }
 
-export interface RegisterResponse {
-  userId: string;
+export interface RegisterInput {
   email: string;
-  accountStatus: string;
-  approvalStatus: ApprovalStatus;
-  createdAt: string;
+}
+
+export interface RegisterResponse {
+  userId: string | null;
+  email: string;
+  accountStatus: string | null;
+  approvalStatus: ApprovalStatus | null;
+  emailVerified: boolean;
+  verificationEmailSent: boolean;
+  createdAt: string | null;
+  message?: string | null;
 }
 
 export interface LoginResponse {
@@ -29,4 +38,20 @@ export interface LoginResponse {
   accountStatus: string;
   approvalStatus: ApprovalStatus;
   role: UserRole;
+  emailVerified: boolean;
+  emailVerifiedAt?: string | null;
+}
+
+export interface ConfirmEmailResponse {
+  verified: boolean;
+  alreadyVerified: boolean;
+  approvalStatus: ApprovalStatus;
+  message: string;
+}
+
+export interface ResendEmailResponse {
+  emailSent: boolean;
+  alreadyVerified: boolean;
+  cooldownSeconds: number;
+  message: string;
 }

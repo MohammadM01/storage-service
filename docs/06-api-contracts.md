@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 04** — `53` active endpoints across `16` controllers; `3` account recovery/deletion endpoints remain Deferred pending `RD-02` email provider)
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 05** — `55` active endpoints across `17` controllers; `3` account recovery/deletion endpoints remain Deferred pending production email provider)
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 
@@ -421,3 +421,17 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
   - `409 Conflict` / `423` / quarantine gate: un-scanned or rejected file requested for download/preview/share/presign.
   - `422 Unprocessable Entity` — `MALWARE_DETECTED` *(persisted scan error code)*: infected payload quarantined and scheduled for physical deletion (`PENDING_CLEANUP`) before quota release.
   - `503 Service Unavailable` — `SCANNER_UNAVAILABLE`: ClamAV unreachable, timed out, stale signatures, or exceeded scan limit (**fail closed** — never treated as `CLEAN`).
+
+### Email Ownership Verification Additions (`EmailVerificationController` — `2`, Phase 05 / 05.2)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/register` *(email-first mode)* | Public *(CSRF, IP-limited)* | Returns neutral **`202 Accepted`**; ignores any supplied password (stores `!UNSET!` sentinel). Reissues `#token=` link for unverified accounts; never modifies verified accounts. *(Legacy `201` password mode only when `EMAIL_VERIFICATION_REQUIRED=false`.)* |
+| `POST` | `/api/v1/auth/email-verification/confirm` | Public *(CSRF, IP-limited)* | Accepts `{ token, password }` (`12–128` chars). Atomically consumes token, sets Argon2id password, verifies email, kills pre-existing sessions, invalidates other tokens, and refuses already-verified accounts. |
+| `POST` | `/api/v1/auth/email-verification/resend` | Public or Session *(CSRF, IP-limited)* | Invalidates previous unused tokens, enforces `60s` cooldown + hourly cap; anonymous calls always return neutral `202` (no enumeration). |
+
+- **Phase 05 / 05.2 error codes (RFC 9457, non-disclosing):**
+  - `403 Forbidden` — `EMAIL_NOT_VERIFIED`: storage **and** privileged `/api/v1/admin/**` endpoints blocked until email ownership is verified (self-recovery/auth routes stay open).
+  - `409 Conflict` — `EMAIL_NOT_VERIFIED`: admin approval/bulk-approval blocked for unverified accounts.
+  - `400 Bad Request` — `INVALID_OR_EXPIRED_TOKEN`: generic error for malformed, expired, invalidated, replayed, or already-verified claim token (never echoes raw token).
+  - `429 Too Many Requests` — `RESEND_COOLDOWN` / `RESEND_LIMIT_EXCEEDED`: authenticated resend throttled (`Retry-After` header included).
+  - `503 Service Unavailable` — `EMAIL_DELIVERY_UNAVAILABLE`: SMTP temporarily unreachable during authenticated resend.

@@ -27,13 +27,16 @@ class AdminProvisioningRunner implements ApplicationRunner {
     private final UserRepository userRepository;
     private final Clock clock;
     private final String bootstrapEmail;
+    private final boolean emailVerificationRequired;
 
     AdminProvisioningRunner(UserRepository userRepository,
                             Clock clock,
-                            @Value("${app.admin.bootstrap-email:}") String bootstrapEmail) {
+                            @Value("${app.admin.bootstrap-email:}") String bootstrapEmail,
+                            @Value("${app.email-verification.required:true}") boolean emailVerificationRequired) {
         this.userRepository = Objects.requireNonNull(userRepository);
         this.clock = Objects.requireNonNull(clock);
         this.bootstrapEmail = bootstrapEmail != null ? bootstrapEmail.trim() : "";
+        this.emailVerificationRequired = emailVerificationRequired;
     }
 
     @Override
@@ -68,6 +71,11 @@ class AdminProvisioningRunner implements ApplicationRunner {
         }
         if (user.getRole() == UserRole.ADMIN) {
             log.info("Admin bootstrap no-op: account already has ADMIN role (userId={}).", user.getUserId());
+            return;
+        }
+        if (emailVerificationRequired && !user.isEmailVerified()) {
+            log.warn("Admin bootstrap skipped: target account email is not verified (userId={}). "
+                    + "Verify email ownership first; never auto-verified during bootstrap.", user.getUserId());
             return;
         }
 

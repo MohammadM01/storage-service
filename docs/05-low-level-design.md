@@ -492,3 +492,23 @@ Adds fail-closed antivirus scanning backed by pinned `clamav/clamav:1.5.5-debian
 - `FileLifecycleService` and `ShareService` enforce `scan_status = 'CLEAN'` before download streaming, preview, sharing creation, public share serving, or pre-signed `GET` URL issuance.
 - Covers **simple**, **new-version**, **multipart proxied**, and **direct pre-signed** uploads consistently.
 - `AdminAnalyticsService` (`/api/v1/admin/health`) reports live ClamAV reachability, engine/signature version, freshness, and aggregate scan counts using real runtime/database state (never fabricated metrics).
+
+---
+
+## 14. OBSTRIX Phase 05 — Email Ownership Verification (`com.objectstorage.identity`)
+
+| Component | Responsibility | Security / Reliability Guarantees |
+| --- | --- | --- |
+| `EmailVerificationProperties` | Validated `@ConfigurationProperties(prefix = "app.email-verification")` (`required`, `enabled`, `tokenTtlMinutes=30`, `resendCooldownSeconds=60`, `maxResendsPerHour=5`, IP limits, trusted `publicBaseUrl`). | Verification URLs built **strictly** from configured `publicBaseUrl`, never from `Host` or `X-Forwarded-Host` headers. |
+| `EmailVerificationTokenEntity` / `Repository` | Persists SHA-256 hex digest only (`email_verification_tokens`). | Raw 256-bit tokens are never stored in PostgreSQL or logged. |
+| `EmailVerificationEmailSender` / `SmtpEmailVerificationSender` | Application-owned mail port backed by Spring Mail (`JavaMailSender`). | Sends responsive OBSTRIX HTML + plaintext multipart email. SMTP failures never roll back registration and never log tokens/URLs/credentials. |
+| `EmailVerificationService` | Issues hashed tokens inside registration/resend transactions; sends SMTP strictly **outside** DB transactions; consumes tokens atomically via `UPDATE ... WHERE consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > ? RETURNING user_id`. | Concurrent races yield strictly `1` success. Resend invalidates prior unused tokens. Enforces `60s` cooldown and hourly account cap. Anonymous resend returns neutral `202` (no enumeration). Never grants `ADMIN` or bypasses approval. |
+| `EmailVerificationController` | `POST /api/v1/auth/email-verification/confirm` and `/resend` (both CSRF-protected, IP rate-limited). | `GET` never mutates state (link-scanner safe); frontend `/verify-email` requires explicit user confirmation button. |
+
+### Enforcement, Hardening & Token Cleanup (Phase 05.2)
+- **Email-first passwordless registration:** When `EMAIL_VERIFICATION_REQUIRED=true`, `POST /api/v1/auth/register` ignores any supplied password and stores the unprefixed `!UNSET!` sentinel (which `DelegatingPasswordEncoder` always rejects). No usable password exists until mailbox ownership is proven.
+- **Safe duplicate registration:** Uses `INSERT ... ON CONFLICT (email) DO NOTHING RETURNING user_id` (`AuthService.createPendingVerificationUserIfAbsent`) so concurrent/duplicate registrations preserve `uq_users_email` with zero exceptions or email-bearing Hibernate JDBC logs. Colliding with an already-verified email is a neutral `202` no-op (never resets password or sends email). Colliding with an existing unverified email reissues a fresh `#token=` link (strictly respecting `60s` cooldown & hourly cap) and invalidates prior tokens.
+- **UI request hygiene:** `UploadProvider` gates `/api/v1/uploads/multipart/config` and `/api/v1/uploads/multipart` strictly on `emailVerified && approvalStatus === 'APPROVED'` to avoid unnecessary `403` calls during auth/verification/approval transitions.
+- **Atomic claim (`confirmTokenAndSetPassword`):** Argon2id hashes the owner's password **outside** the DB tx; one atomic transaction consumes the token (`UPDATE ... RETURNING user_id`), rejects already-verified accounts, sets `password_hash` + `email_verified = true`, deletes all pre-existing `SPRING_SESSION` rows, and invalidates all other unused tokens.
+- **URL fragments (`#token=...`):** Verification emails place tokens in the URL fragment so browsers never send them in HTTP request URLs, Nginx access logs, or `Referer` headers; `VerifyEmailPage.tsx` scrubs the fragment immediately via `window.history.replaceState`.
+- **Admin gate & bounded cleanup:** `SessionValidationFilter` blocks unverified accounts (`403 EMAIL_NOT_VERIFIED`) from both storage and `/api/v1/admin/**`. `AdminUserManagementService` blocks approval (`409 EMAIL_NOT_VERIFIED`). `AdminProvisioningRunner` refuses promoting unverified accounts. `cleanupExpiredTokensBatch()` (every `15 min` + `CloudMaintenanceService.runAll()`) deletes up to `500` rows per batch strictly where `created_at < now - max(2h, 1h + cooldown + 60s)` and never deletes still-valid tokens (`expires_at >= now`).

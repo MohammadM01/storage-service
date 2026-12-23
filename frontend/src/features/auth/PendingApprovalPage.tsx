@@ -51,6 +51,10 @@ export function PendingApprovalPage() {
   const [returning, setReturning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  if (status === "authenticated" && !user?.emailVerified) {
+    return <Navigate to="/check-email" replace />;
+  }
+
   if (status === "authenticated" && user?.approvalStatus === "APPROVED") {
     return <Navigate to="/" replace />;
   }
@@ -108,7 +112,7 @@ export function PendingApprovalPage() {
   return (
     <AuthLayout
       title="Your account is under review"
-      subtitle="Your registration was successful. An administrator must approve your account before you can access OBSTRIX."
+      subtitle="Your email is verified. An administrator must manually approve your account before you can access OBSTRIX storage."
     >
       <div className="space-y-5">
         <PendingReviewIllustration />
@@ -169,8 +173,8 @@ export function PendingApprovalPage() {
         </div>
 
         <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
-          Administrator approval is reviewed manually inside OBSTRIX and does not automatically verify
-          email ownership.
+          Email ownership is verified separately. Manual administrator approval is still required
+          before storage access is granted.
         </p>
       </div>
     </AuthLayout>

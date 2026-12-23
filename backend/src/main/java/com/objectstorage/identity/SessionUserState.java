@@ -7,8 +7,13 @@ package com.objectstorage.identity;
 public record SessionUserState(
         AccountStatus accountStatus,
         ApprovalStatus approvalStatus,
-        UserRole role
+        UserRole role,
+        boolean emailVerified
 ) {
+    public SessionUserState(AccountStatus accountStatus, ApprovalStatus approvalStatus, UserRole role) {
+        this(accountStatus, approvalStatus, role, true);
+    }
+
     public boolean isFullyActive() {
         return accountStatus == AccountStatus.ACTIVE && approvalStatus == ApprovalStatus.APPROVED;
     }

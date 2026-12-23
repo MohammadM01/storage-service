@@ -79,6 +79,26 @@ services:
       retries: 10
       start_period: 90s
 
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+      MP_MAX_MESSAGES: "500"
+    ports:
+      # Loopback-only local SMTP capture and web UI; never bind publicly.
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    networks:
+      - obstrix_dev_net
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
 volumes:
   obstrix_dev_postgres_data:
   obstrix_dev_seaweedfs_data:

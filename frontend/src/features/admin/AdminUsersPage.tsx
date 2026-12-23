@@ -113,7 +113,13 @@ export default function AdminUsersPage() {
   const platformBudget = data?.platformBudget;
 
   const eligiblePendingOnPage = useMemo(
-    () => items.filter((u) => u.approvalStatus === "PENDING_APPROVAL" && u.accountStatus === "ACTIVE"),
+    () =>
+      items.filter(
+        (u) =>
+          u.approvalStatus === "PENDING_APPROVAL" &&
+          u.accountStatus === "ACTIVE" &&
+          u.emailVerified
+      ),
     [items]
   );
 
@@ -455,6 +461,7 @@ export default function AdminUsersPage() {
                   </th>
                   <th className="px-3 py-3">Account</th>
                   <th className="px-3 py-3">Role</th>
+                  <th className="px-3 py-3">Email</th>
                   <th className="px-3 py-3">Approval</th>
                   <th className="px-3 py-3 text-right">Files</th>
                   <th className="px-3 py-3 text-right">Storage used / limit</th>
@@ -465,7 +472,9 @@ export default function AdminUsersPage() {
                 {items.map((row) => {
                   const isSelf = row.userId === currentAdmin?.userId;
                   const canSelect =
-                    row.approvalStatus === "PENDING_APPROVAL" && row.accountStatus === "ACTIVE";
+                    row.approvalStatus === "PENDING_APPROVAL" &&
+                    row.accountStatus === "ACTIVE" &&
+                    row.emailVerified;
                   const totalUsed = row.usedBytes + row.reservedBytes;
                   return (
                     <tr key={row.userId} className="hover:bg-secondary/30 transition-colors">
@@ -507,6 +516,24 @@ export default function AdminUsersPage() {
                           {row.role}
                         </Badge>
                       </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        {row.emailVerified ? (
+                          <Badge
+                            variant="success"
+                            title={
+                              row.emailVerifiedAt
+                                ? `Verified ${formatDateTime(row.emailVerifiedAt)}`
+                                : "Email verified"
+                            }
+                          >
+                            Verified
+                          </Badge>
+                        ) : (
+                          <Badge variant="warning" title="Email ownership not yet verified">
+                            Unverified
+                          </Badge>
+                        )}
+                      </td>
                       <td className="px-3 py-3">
                         <StatusBadge status={row.approvalStatus} />
                       </td>
@@ -531,6 +558,12 @@ export default function AdminUsersPage() {
                                 type="button"
                                 size="sm"
                                 className="h-7 px-2.5 text-xs"
+                                disabled={!row.emailVerified}
+                                title={
+                                  !row.emailVerified
+                                    ? "User must verify email address before approval"
+                                    : `Approve ${row.email}`
+                                }
                                 onClick={() => {
                                   setActionReason("");
                                   setConfirmState({ type: "approve", user: row });
@@ -650,7 +683,7 @@ export default function AdminUsersPage() {
       )}
 
       <p className="text-[11px] text-muted-foreground">
-        Manual administrator approval does not verify ownership of the registered email address.
+        Accounts must verify email ownership before they can be approved for storage access.
         Administrators cannot browse or download private file contents owned by other users.
       </p>
 

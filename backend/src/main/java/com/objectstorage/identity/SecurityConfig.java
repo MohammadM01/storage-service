@@ -28,6 +28,7 @@ import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 
 import java.time.Clock;
 import java.util.List;
@@ -123,9 +124,10 @@ class SecurityConfig {
                                             CsrfTokenRepository csrfTokenRepository,
                                             SecurityContextRepository securityContextRepository,
                                             AuthService authService,
+                                            EmailVerificationProperties emailVerificationProperties,
                                             Clock clock) throws Exception {
-        SessionValidationFilter sessionValidationFilter =
-                new SessionValidationFilter(authService, clock, problemDetailFactory);
+        SessionValidationFilter sessionValidationFilter = new SessionValidationFilter(
+                authService, clock, problemDetailFactory, emailVerificationProperties.isRequired());
 
         http
                 .authorizeHttpRequests(auth -> auth
@@ -134,6 +136,8 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/email-verification/confirm").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/email-verification/resend").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/shares/*").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
@@ -146,7 +150,9 @@ class SecurityConfig {
                         .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED)
                 )
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository))
-                .headers(Customizer.withDefaults())
+                .headers(headers -> headers
+                        .referrerPolicy(rp -> rp.policy(
+                                ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
                 .addFilterAfter(sessionValidationFilter, SecurityContextHolderFilter.class)
                 .exceptionHandling(ex -> ex
                         // Write RFC 9457 Problem Details directly via setStatus (not sendError) so

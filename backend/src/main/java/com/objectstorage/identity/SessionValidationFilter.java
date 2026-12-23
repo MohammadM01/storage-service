@@ -28,14 +28,23 @@ class SessionValidationFilter extends OncePerRequestFilter {
     private final AuthService authService;
     private final Clock clock;
     private final ProblemDetailFactory problemDetailFactory;
+    private final boolean emailVerificationRequired;
 
     SessionValidationFilter(AuthService authService,
                             Clock clock,
                             ProblemDetailFactory problemDetailFactory) {
+        this(authService, clock, problemDetailFactory, false);
+    }
+
+    SessionValidationFilter(AuthService authService,
+                            Clock clock,
+                            ProblemDetailFactory problemDetailFactory,
+                            boolean emailVerificationRequired) {
         this.authService = Objects.requireNonNull(authService, "authService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.problemDetailFactory = Objects.requireNonNull(
                 problemDetailFactory, "problemDetailFactory must not be null");
+        this.emailVerificationRequired = emailVerificationRequired;
     }
 
     @Override
@@ -114,6 +123,18 @@ class SessionValidationFilter extends OncePerRequestFilter {
                                     "ACCOUNT_REJECTED");
                             return;
                         }
+                    } else if (emailVerificationRequired
+                            && !state.emailVerified()
+                            && !isAllowedForUnverifiedUser(request)) {
+                        problemDetailFactory.writeResponse(
+                                request,
+                                response,
+                                HttpStatus.FORBIDDEN,
+                                "email-not-verified",
+                                "Email Verification Required",
+                                "Please verify your email address before accessing OBSTRIX.",
+                                "EMAIL_NOT_VERIFIED");
+                        return;
                     } else if (state.approvalStatus() == ApprovalStatus.PENDING_APPROVAL
                             && !isAllowedForPendingUser(request)) {
                         problemDetailFactory.writeResponse(
@@ -137,7 +158,15 @@ class SessionValidationFilter extends OncePerRequestFilter {
         return "/api/v1/auth/csrf".equals(path)
                 || "/api/v1/auth/login".equals(path)
                 || "/api/v1/auth/register".equals(path)
+                || "/api/v1/auth/email-verification/confirm".equals(path)
+                || "/api/v1/auth/email-verification/resend".equals(path)
                 || "/actuator/health".equals(path);
+    }
+
+    private static boolean isAllowedForUnverifiedUser(HttpServletRequest request) {
+        // Privileged /api/v1/admin/** and storage routes both require verified email.
+        // Only minimal self-recovery, session inspection, CSRF, logout, and health stay open.
+        return isAllowedForPendingUser(request);
     }
 
     private static boolean isAllowedForPendingUser(HttpServletRequest request) {
@@ -147,6 +176,8 @@ class SessionValidationFilter extends OncePerRequestFilter {
                 || ("GET".equalsIgnoreCase(method) && "/api/v1/auth/csrf".equals(path))
                 || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/logout".equals(path))
                 || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/login".equals(path))
+                || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/email-verification/confirm".equals(path))
+                || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/email-verification/resend".equals(path))
                 || ("GET".equalsIgnoreCase(method) && "/actuator/health".equals(path));
     }
 

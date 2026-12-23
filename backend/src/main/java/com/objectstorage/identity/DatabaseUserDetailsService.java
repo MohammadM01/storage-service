@@ -47,6 +47,8 @@ class DatabaseUserDetailsService implements UserDetailsService {
                 user.getAccountStatus() == AccountStatus.ACTIVE,
                 user.getApprovalStatus(),
                 user.getRole(),
+                user.isEmailVerified(),
+                user.getEmailVerifiedAt(),
                 user.getCreatedAt());
     }
 
@@ -57,6 +59,8 @@ class DatabaseUserDetailsService implements UserDetailsService {
         private final boolean enabled;
         private final ApprovalStatus approvalStatus;
         private final UserRole role;
+        private final boolean emailVerified;
+        private final Instant emailVerifiedAt;
         private final Instant createdAt;
 
         DatabaseUserDetails(UUID userId,
@@ -65,6 +69,8 @@ class DatabaseUserDetailsService implements UserDetailsService {
                             boolean enabled,
                             ApprovalStatus approvalStatus,
                             UserRole role,
+                            boolean emailVerified,
+                            Instant emailVerifiedAt,
                             Instant createdAt) {
             this.userId = userId;
             this.email = email;
@@ -72,6 +78,8 @@ class DatabaseUserDetailsService implements UserDetailsService {
             this.enabled = enabled;
             this.approvalStatus = approvalStatus;
             this.role = role;
+            this.emailVerified = emailVerified;
+            this.emailVerifiedAt = emailVerifiedAt;
             this.createdAt = createdAt;
         }
 
@@ -89,6 +97,14 @@ class DatabaseUserDetailsService implements UserDetailsService {
 
         UserRole role() {
             return role;
+        }
+
+        boolean emailVerified() {
+            return emailVerified;
+        }
+
+        Instant emailVerifiedAt() {
+            return emailVerifiedAt;
         }
 
         Instant createdAt() {

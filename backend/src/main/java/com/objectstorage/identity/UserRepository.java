@@ -1,5 +1,7 @@
 package com.objectstorage.identity;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
@@ -21,6 +23,10 @@ interface UserRepository extends Repository<UserEntity, UUID> {
     UserEntity saveAndFlush(UserEntity user);
 
     Optional<UserEntity> findById(UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT u FROM UserEntity u WHERE u.userId = :userId")
+    Optional<UserEntity> findByIdForUpdate(@Param("userId") UUID userId);
 
     /**
      * Looks up a user by an already-normalized lowercase email.
@@ -44,7 +50,8 @@ interface UserRepository extends Repository<UserEntity, UUID> {
     Optional<UserRole> findActiveRoleByUserId(@Param("userId") UUID userId);
 
     @Query("""
-            SELECT new com.objectstorage.identity.SessionUserState(u.accountStatus, u.approvalStatus, u.role)
+            SELECT new com.objectstorage.identity.SessionUserState(
+                u.accountStatus, u.approvalStatus, u.role, u.emailVerified)
             FROM UserEntity u
             WHERE u.userId = :userId
             """)

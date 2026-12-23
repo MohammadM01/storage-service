@@ -144,6 +144,8 @@ public class AdminAnalyticsService {
                     u.account_status,
                     u.approval_status,
                     u.approval_updated_at,
+                    u.email_verified,
+                    u.email_verified_at,
                     u.role,
                     u.created_at,
                     COALESCE(fc.active_file_count, 0) AS active_file_count,
@@ -178,12 +180,15 @@ public class AdminAnalyticsService {
                     long maxQuota = rs.getLong("max_quota_bytes");
                     long available = Math.max(0L, maxQuota - used - reserved);
                     Timestamp approvalTs = rs.getTimestamp("approval_updated_at");
+                    Timestamp verifiedTs = rs.getTimestamp("email_verified_at");
                     return new AdminUserRowDto(
                             rs.getObject("user_id", UUID.class),
                             rs.getString("email"),
                             rs.getString("account_status"),
                             rs.getString("approval_status"),
                             approvalTs != null ? approvalTs.toInstant() : null,
+                            rs.getBoolean("email_verified"),
+                            verifiedTs != null ? verifiedTs.toInstant() : null,
                             rs.getString("role"),
                             rs.getTimestamp("created_at").toInstant(),
                             rs.getLong("active_file_count"),

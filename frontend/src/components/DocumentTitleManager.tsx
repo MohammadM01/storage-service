@@ -7,6 +7,8 @@ const DEFAULT_TITLE = "OBSTRIX · Private Cloud";
 const ROUTE_TITLES: Record<string, string> = {
   "/login": "Sign In · OBSTRIX",
   "/register": "Create Account · OBSTRIX",
+  "/check-email": "Check Your Email · OBSTRIX",
+  "/verify-email": "Verify Email · OBSTRIX",
   "/pending-approval": "Pending Approval · OBSTRIX",
   "/": "My Files · OBSTRIX",
   "/activity": "Activity · OBSTRIX",

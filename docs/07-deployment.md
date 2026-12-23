@@ -9,7 +9,7 @@
 | Service | Image | Network(s) | Exposed Host Port (Local Verify) | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | `nginx/nginx-unprivileged:1.30.9-alpine` | `obstrix_edge_net` | `127.0.0.1:8188`, `127.0.0.1:9334` | Serves Vite SPA, proxies `/api/*` streaming, exposes locked-down S3 object gateway (`GET`/`PUT`/`HEAD`/`OPTIONS` on `/${S3_BUCKET}/*` only) |
-| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V14`, Spring Session JDBC, local `S3Presigner`, background & malware scan workers |
+| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V15`, Spring Session JDBC, Spring Mail, local `S3Presigner`, background & malware scan workers |
 | `postgres` | `postgres:17.12-alpine` | `obstrix_data_net` (`internal: true`) | **None** | Metadata, sessions, quotas, sharing hashes, scan state, background jobs (`obstrix_deploy_postgres_data`) |
 | `seaweedfs` | `chrislusf/seaweedfs:4.58` | `obstrix_data_net`, `obstrix_edge_net` | **None** | Private S3-compatible object storage (`obstrix_deploy_seaweedfs_data`) |
 | `clamav` | `clamav/clamav:1.5.5-debian-unprivileged` | `obstrix_scanner_net` (`internal: true`), `obstrix_scanner_egress_net` | **None** | Streaming `INSTREAM` antivirus daemon + FreshClam signature updates (`obstrix_deploy_clamav_data`; `~1 GiB` RAM) |
@@ -32,7 +32,7 @@
 
 ## 3. Local Development vs. Docker Deployment
 
-- **Local development** uses `compose.yaml` (`obstrix-dev` project, PostgreSQL `127.0.0.1:5442`, SeaweedFS `127.0.0.1:9333`, ClamAV `127.0.0.1:3310`, `.env`) alongside `backend` on `:8081` and Vite on `:5174`. Manage local services cleanly using `scripts/dev/`:
+- **Local development** uses `compose.yaml` (`obstrix-dev` project, PostgreSQL `127.0.0.1:5442`, SeaweedFS `127.0.0.1:9333`, ClamAV `127.0.0.1:3310`, Mailpit SMTP `127.0.0.1:1025` / UI `http://127.0.0.1:8025`, `.env`) alongside `backend` on `:8081` and Vite on `:5174`. Manage local services cleanly using `scripts/dev/`:
   - `.\scripts\dev\start-all.ps1` — starts infra, backend (JDK 21 + Maven Wrapper), and frontend in independent Windows terminals (reuses running services and caches).
   - `.\scripts\dev\start-infra.ps1` / `start-backend.ps1` / `start-frontend.ps1` — start individual layers.
   - `.\scripts\dev\status.ps1` — inspect running OBSTRIX containers, ports, and resource usage.
@@ -83,7 +83,24 @@ function New-RandomHex([int]$Bytes = 24) {
 | `DIRECT_UPLOADS_ENABLED` | `true` | `true` |
 | `CLAMAV_HOST` / `CLAMAV_PORT` | `clamav` / `3310` | `clamav` / `3310` (or remote private scanner host) |
 | `CLAMAV_MAX_SIGNATURE_AGE_HOURS` | `48` | `24`–`48` (fail closed if signatures go stale) |
-| `ADMIN_BOOTSTRAP_EMAIL` | *(blank)* | Existing `ACTIVE` user email (one-time only) |
+| `EMAIL_VERIFICATION_REQUIRED` | `true` | `true` *(recommended)* |
+| `SMTP_HOST` / `SMTP_PORT` | `127.0.0.1` / `1025` *(dev Mailpit)* | External SMTP host / `587` (`SMTP_AUTH=true`, `SMTP_STARTTLS=true`) |
+| `ADMIN_BOOTSTRAP_EMAIL` | *(blank)* | Existing `ACTIVE`+`APPROVED`+**verified** user email (one-time only; never auto-verifies email) |
+
+### Secure Administrator Recovery Path (Unverified Admin)
+Privileged `/api/v1/admin/**` endpoints strictly require `email_verified = true` when `EMAIL_VERIFICATION_REQUIRED=true`.
+1. **Standard recovery:** Sign in with the admin account → OBSTRIX routes to `/check-email` → click **Resend verification email** → confirm via Mailpit (dev) or configured SMTP (prod). Full admin access restores on the next login.
+2. **Emergency host-level break-glass (only if SMTP is permanently unavailable):** From the private server host (never via HTTP API), verify strictly the known operator email via PostgreSQL:
+   ```sql
+   UPDATE users
+   SET email_verified = TRUE,
+       email_verified_at = GREATEST(created_at, now()),
+       updated_at = GREATEST(updated_at, now())
+   WHERE email = '<exact-operator-email>'
+     AND role = 'ADMIN'
+     AND account_status = 'ACTIVE';
+   ```
+   Immediately restore SMTP and review `admin_audit_logs` afterward.
 
 ---
 

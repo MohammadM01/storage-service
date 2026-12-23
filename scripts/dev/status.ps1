@@ -48,9 +48,17 @@ try {
 } catch { }
 Write-Host ("ClamAV   (:3310): {0}" -f $av)
 
+# Mailpit UI probe
+$mp = "DOWN"
+try {
+    $mr = Invoke-WebRequest -Uri "http://127.0.0.1:8025/livez" -UseBasicParsing -TimeoutSec 2
+    if ($mr.StatusCode -eq 200) { $mp = "UP (http://127.0.0.1:8025)" }
+} catch { }
+Write-Host ("Mailpit  (:8025): {0}" -f $mp)
+
 # OBSTRIX port listeners
 Write-Host "`nPorts:" -ForegroundColor DarkCyan
-foreach ($p in @(5442, 9333, 3310, 8081, 5174)) {
+foreach ($p in @(5442, 9333, 3310, 1025, 8025, 8081, 5174)) {
     $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($c) {
         $proc = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
@@ -64,5 +72,5 @@ foreach ($p in @(5442, 9333, 3310, 8081, 5174)) {
 # obstrix-dev containers & RAM
 Write-Host "`nContainers (obstrix-dev):" -ForegroundColor DarkCyan
 docker ps -a --filter "name=obstrix-dev" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>$null
-docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}" obstrix-dev-postgres-1 obstrix-dev-seaweedfs-1 obstrix-dev-clamav-1 2>$null
+docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}" obstrix-dev-postgres-1 obstrix-dev-seaweedfs-1 obstrix-dev-clamav-1 obstrix-dev-mailpit-1 2>$null
 

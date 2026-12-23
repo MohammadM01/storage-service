@@ -23,6 +23,9 @@ export function LoginPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   if (status === "authenticated") {
+    if (!user?.emailVerified) {
+      return <Navigate to="/check-email" replace />;
+    }
     if (user?.approvalStatus === "PENDING_APPROVAL") {
       return <Navigate to="/pending-approval" replace />;
     }
@@ -42,7 +45,10 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const signedIn = await login({ email: trimmedEmail, password });
-      if (signedIn.approvalStatus === "PENDING_APPROVAL") {
+      if (!signedIn.emailVerified) {
+        toast.info("Please verify your email address to continue.");
+        navigate("/check-email", { replace: true, state: { email: signedIn.email } });
+      } else if (signedIn.approvalStatus === "PENDING_APPROVAL") {
         toast.info("Your account is still under administrator review.");
         navigate("/pending-approval", { replace: true });
       } else {
@@ -133,6 +139,12 @@ export function LoginPage() {
         Don&apos;t have an account?{" "}
         <Link to="/register" className="font-medium text-primary hover:underline">
           Create one
+        </Link>
+      </p>
+      <p className="mt-2 text-center text-xs text-muted-foreground">
+        Need to finish email verification?{" "}
+        <Link to="/check-email" className="font-medium text-primary hover:underline">
+          Resend verification link
         </Link>
       </p>
     </AuthLayout>

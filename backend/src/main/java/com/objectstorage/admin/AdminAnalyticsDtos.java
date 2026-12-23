@@ -193,6 +193,8 @@ public final class AdminAnalyticsDtos {
             String accountStatus,
             String approvalStatus,
             Instant approvalUpdatedAt,
+            boolean emailVerified,
+            Instant emailVerifiedAt,
             String role,
             Instant createdAt,
             long activeFileCount,

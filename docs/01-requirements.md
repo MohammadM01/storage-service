@@ -1,8 +1,8 @@
 # Requirements Specification — OBSTRIX
 
-> **Document Status:** Implemented Baseline (OBSTRIX Phase 04 — **Locally Verified; Not Publicly Deployed**)
+> **Document Status:** Implemented Baseline (OBSTRIX Phase 05 — **Locally Verified; Not Publicly Deployed**)
 > **Architecture Direction:** Modular monolith (single monorepo `storage-service`)
-> **Verified Technology Stack:** Java `21` LTS, Spring Boot `4.2.1`, Maven Wrapper, PostgreSQL `17.12`, Spring Security `7.2.1` (server-side JDBC sessions), Spring Data JPA, Flyway (`V1`–`V14`), SeaweedFS `4.58`, AWS SDK for Java v2 `2.61.4`, Apache Tika Core `4.3.0`, ClamAV `1.5.5`, React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.4`, Tailwind CSS `4.3.5`, Docker Compose.
+> **Verified Technology Stack:** Java `21` LTS, Spring Boot `4.2.1`, Maven Wrapper, PostgreSQL `17.12`, Spring Security `7.2.1` (server-side JDBC sessions), Spring Data JPA, Spring Mail, Flyway (`V1`–`V15`), SeaweedFS `4.58`, AWS SDK for Java v2 `2.61.4`, Apache Tika Core `4.3.0`, ClamAV `1.5.5`, Mailpit `v1.35.1` (dev SMTP), React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.4`, Tailwind CSS `4.3.5`, Docker Compose.
 
 ---
 
@@ -10,7 +10,7 @@
 
 **OBSTRIX** is an independent, full-stack, S3-inspired object storage web application that stores file metadata in PostgreSQL and file content in an S3-compatible object storage engine. Users authenticate with server-side sessions to upload, download, organize, version, share, validate, quarantine-scan, and manage private files under enforced storage quotas and integrity checks.
 
-> *Note:* Original planning sections below retain full traceability. Implemented additions beyond the initial baseline include registration approval & admin audit history (`V12`), provider version tracking (`V13`), byte-only Apache Tika / bounded OOXML / image-dimension validation (Phase 03), and ClamAV `1.5.5` malware quarantine scanning (`V14`, Phase 04). Account recovery email delivery, MFA, CI/CD, and public cloud deployment remain **deferred**.
+> *Note:* Original planning sections below retain full traceability. Implemented additions beyond the initial baseline include registration approval & admin audit history (`V12`), provider version tracking (`V13`), byte-only Apache Tika / bounded OOXML / image-dimension validation (Phase 03), ClamAV `1.5.5` malware quarantine scanning (`V14`, Phase 04), and email-first passwordless registration with `#token=` verification links, atomic password establishment, and Mailpit dev SMTP (`V15`, Phase 05 / 05.2). Production SMTP provider configuration, password recovery email delivery, MFA, CI/CD, and public cloud deployment remain **deferred**.
 
 ---
 

@@ -35,6 +35,11 @@ class UserEntity implements Persistable<UUID> {
     static final int MIN_EMAIL_LENGTH = 3;
     static final int MAX_EMAIL_LENGTH = 320;
     static final int MAX_PASSWORD_HASH_LENGTH = 512;
+    /**
+     * Non-prefixed sentinel stored before email ownership is proven.
+     * DelegatingPasswordEncoder fails closed on any unprefixed value, so no password can authenticate.
+     */
+    static final String UNSET_PASSWORD_HASH = "!UNSET!";
 
     @Id
     @Column(name = "user_id", nullable = false, updatable = false)
@@ -60,6 +65,12 @@ class UserEntity implements Persistable<UUID> {
 
     @Column(name = "approval_updated_at")
     private Instant approvalUpdatedAt;
+
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified;
+
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
 
     @Column(name = "disabled_at")
     private Instant disabledAt;
@@ -89,6 +100,8 @@ class UserEntity implements Persistable<UUID> {
         this.role = UserRole.USER;
         this.approvalStatus = Objects.requireNonNull(approvalStatus, "approvalStatus must not be null");
         this.approvalUpdatedAt = approvalStatus == ApprovalStatus.PENDING_APPROVAL ? createdAt : null;
+        this.emailVerified = false;
+        this.emailVerifiedAt = null;
         this.disabledAt = null;
         this.purgeAfter = null;
         this.createdAt = createdAt;
@@ -116,6 +129,18 @@ class UserEntity implements Persistable<UUID> {
         String validHash = validatePasswordHash(encodedPasswordHash);
         Instant ts = truncateToMicros(createdAt, "createdAt");
         return new UserEntity(UUID.randomUUID(), normalizedEmail, validHash, initialApprovalStatus, ts);
+    }
+
+    /**
+     * Creates a new unverified account with an unusable password sentinel until the mailbox
+     * owner proves email ownership and establishes their password via verification token.
+     */
+    static UserEntity createPendingEmailVerification(String rawEmail,
+                                                     ApprovalStatus initialApprovalStatus,
+                                                     Instant createdAt) {
+        String normalizedEmail = normalizeEmail(rawEmail);
+        Instant ts = truncateToMicros(createdAt, "createdAt");
+        return new UserEntity(UUID.randomUUID(), normalizedEmail, UNSET_PASSWORD_HASH, initialApprovalStatus, ts);
     }
 
     static String normalizeEmail(String rawEmail) {
@@ -319,6 +344,48 @@ class UserEntity implements Persistable<UUID> {
         this.updatedAt = ts;
     }
 
+    /**
+     * Atomically verifies email ownership and establishes the owner's Argon2id password.
+     * Refuses to run on already-verified accounts so verified passwords can never be reset
+     * through registration or verification endpoints.
+     */
+    void establishPasswordAndVerifyEmail(String encodedArgon2Hash, Instant at) {
+        if (this.emailVerified) {
+            throw new IllegalStateException("Verified accounts cannot establish a new password via email verification");
+        }
+        String validHash = validatePasswordHash(encodedArgon2Hash);
+        if (UNSET_PASSWORD_HASH.equals(validHash)) {
+            throw new IllegalArgumentException("Password hash must be a usable encoded credential");
+        }
+        Instant ts = monotonicTimestamp(at);
+        this.passwordHash = validHash;
+        this.emailVerified = true;
+        this.emailVerifiedAt = ts;
+        this.updatedAt = ts;
+    }
+
+    boolean hasUsablePassword() {
+        return !UNSET_PASSWORD_HASH.equals(this.passwordHash);
+    }
+
+    void markEmailVerified(Instant at) {
+        if (this.emailVerified) {
+            return;
+        }
+        Instant ts = monotonicTimestamp(at);
+        this.emailVerified = true;
+        this.emailVerifiedAt = ts;
+        this.updatedAt = ts;
+    }
+
+    boolean isEmailVerified() {
+        return emailVerified;
+    }
+
+    Instant getEmailVerifiedAt() {
+        return emailVerifiedAt;
+    }
+
     private Instant monotonicTimestamp(Instant at) {
         Instant ts = truncateToMicros(at, "updatedAt");
         return ts.isBefore(this.updatedAt) ? this.updatedAt : ts;
@@ -387,6 +454,7 @@ class UserEntity implements Persistable<UUID> {
     public String toString() {
         // Never expose passwordHash or email in logs/debugging output.
         return "UserEntity{userId=" + userId + ", accountStatus=" + accountStatus
-                + ", approvalStatus=" + approvalStatus + ", role=" + role + "}";
+                + ", approvalStatus=" + approvalStatus + ", emailVerified=" + emailVerified
+                + ", role=" + role + "}";
     }
 }

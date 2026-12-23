@@ -113,6 +113,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const userId = user?.userId ?? null;
+  const canUseStorage = Boolean(
+    userId && user?.emailVerified && user?.approvalStatus === "APPROVED"
+  );
 
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -129,7 +132,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const transferConfigQuery = useQuery({
     queryKey: ["uploads", "config"],
     queryFn: fetchTransferConfig,
-    enabled: Boolean(userId),
+    enabled: canUseStorage,
     staleTime: 60_000,
   });
   const directUploadsEnabledRef = useRef(false);
@@ -142,7 +145,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const resumableQuery = useQuery({
     queryKey: RESUMABLE_UPLOADS_QUERY_KEY,
     queryFn: listResumableSessions,
-    enabled: Boolean(userId),
+    enabled: canUseStorage,
     staleTime: 10_000,
     refetchInterval: (q) => {
       const list = q.state.data;
