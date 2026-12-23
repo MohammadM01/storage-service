@@ -4,6 +4,9 @@ import type {
   ConfirmEmailResponse,
   CredentialsInput,
   LoginResponse,
+  MfaEnrollmentStart,
+  MfaRecoveryCodes,
+  MfaStatus,
   PasswordResetConfirmResponse,
   PasswordResetRequestResponse,
   RegisterInput,
@@ -72,4 +75,51 @@ export async function confirmPasswordReset(
     { token, password }
   );
   return res.data;
+}
+
+export async function verifyMfaChallenge(input: {
+  challengeId: string;
+  otpCode?: string;
+  recoveryCode?: string;
+}): Promise<LoginResponse> {
+  const res = await apiClient.post<LoginResponse>("/api/v1/auth/mfa/verify", input);
+  return res.data;
+}
+
+export async function fetchMfaStatus(): Promise<MfaStatus> {
+  const res = await apiClient.get<MfaStatus>("/api/v1/auth/mfa/status");
+  return res.data;
+}
+
+export async function startMfaEnrollment(password: string): Promise<MfaEnrollmentStart> {
+  const res = await apiClient.post<MfaEnrollmentStart>("/api/v1/auth/mfa/enroll/start", {
+    password,
+  });
+  return res.data;
+}
+
+export async function confirmMfaEnrollment(otpCode: string): Promise<MfaRecoveryCodes> {
+  const res = await apiClient.post<MfaRecoveryCodes>("/api/v1/auth/mfa/enroll/confirm", {
+    otpCode,
+  });
+  return res.data;
+}
+
+export async function regenerateMfaRecoveryCodes(
+  password: string,
+  otpCode: string
+): Promise<MfaRecoveryCodes> {
+  const res = await apiClient.post<MfaRecoveryCodes>(
+    "/api/v1/auth/mfa/recovery-codes/regenerate",
+    { password, otpCode }
+  );
+  return res.data;
+}
+
+export async function disableMfa(input: {
+  password: string;
+  otpCode?: string;
+  recoveryCode?: string;
+}): Promise<void> {
+  await apiClient.post("/api/v1/auth/mfa/disable", input);
 }

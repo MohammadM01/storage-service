@@ -162,6 +162,7 @@ class SessionValidationFilter extends OncePerRequestFilter {
                 || "/api/v1/auth/email-verification/resend".equals(path)
                 || "/api/v1/auth/password-reset/request".equals(path)
                 || "/api/v1/auth/password-reset/confirm".equals(path)
+                || "/api/v1/auth/mfa/verify".equals(path)
                 || "/actuator/health".equals(path);
     }
 

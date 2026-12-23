@@ -27,6 +27,8 @@
         <bouncycastle.version>1.87</bouncycastle.version>
         <!-- Lightweight magic-byte content detection only (no parser bloat or unsafe document parsers) -->
         <tika.version>4.3.0</tika.version>
+        <!-- Reputable RFC 6238/4226 TOTP library (pure JDK javax.crypto.Mac, zero transitive bloat) -->
+        <java-otp.version>1.0.0</java-otp.version>
     </properties>
 
     <dependencyManagement>
@@ -84,6 +86,11 @@
             <groupId>org.apache.tika</groupId>
             <artifactId>tika-core</artifactId>
             <version>${tika.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.eatthepath</groupId>
+            <artifactId>java-otp</artifactId>
+            <version>${java-otp.version}</version>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>

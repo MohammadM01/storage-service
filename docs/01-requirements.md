@@ -209,7 +209,7 @@ Logical files and their versions transition through explicit, persisted states:
 
 ## 13. Security Requirements
 
-- **Authentication & Sessions:** Spring Security with server-side sessions, strong password hashing, and immediate session invalidation on logout or account deletion.
+- **Authentication & Sessions:** Spring Security with server-side sessions, strong password hashing, and immediate session invalidation on logout or account deletion. Optional RFC 6238 TOTP two-factor authentication (Phase 07) enforces a server-side 5-minute session-bound challenge before issuing any authenticated session, preserves MFA across password resets, and requires password + second factor (or single-use recovery code) to disable.
 - **Deployment & Cookie Security:** Prefer same-origin frontend and backend via reverse proxy; enforce `HttpOnly`, `Secure`, and appropriate `SameSite` cookie attributes, CSRF protection for state-changing requests, and HTTPS in deployment. Document cross-origin/CORS requirements separately if direct browser-to-storage uploads are enabled.
 - **Authorization:** Private by default; verify ownership on every file, version, upload, recycle bin, pre-signed URL renewal, and sharing-link action.
 - **File Validation & Safe Serving:** Enforce configurable allow-list (`PDF`, `TXT`, `CSV`, `PNG`, `JPG/JPEG`, `WEBP`, `DOCX`, `XLSX`, `PPTX`, `MP4`), inspect actual content alongside extensions (note Office formats use ZIP containers internally), reject executables/unsupported content, sanitize filenames (prevent path traversal, control characters, length abuse), and serve downloads as `Content-Disposition: attachment` with `X-Content-Type-Options: nosniff`.

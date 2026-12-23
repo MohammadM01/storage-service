@@ -187,10 +187,16 @@ public class PasswordResetService {
             user.resetPassword(encoded.value(), now);
             userRepository.saveAndFlush(user);
 
-            // Immediately revoke every active session and invalidate all remaining reset tokens.
+            // Immediately revoke every active session, pending MFA challenge, and remaining reset token.
+            // Never disables or bypasses MFA enrollment!
             int revokedSessions = jdbcTemplate.update(
                     "DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME = ?",
                     user.getEmail());
+            jdbcTemplate.update("""
+                    UPDATE mfa_challenges
+                    SET invalidated_at = GREATEST(created_at, ?)
+                    WHERE user_id = ? AND consumed_at IS NULL AND invalidated_at IS NULL
+                    """, ts, userId);
             invalidateUnusedTokens(userId, ts);
             log.info("Password reset completed for userId={}; invalidated {} session(s).", userId, revokedSessions);
             return new ChangedAccount(user.getEmail(), now);

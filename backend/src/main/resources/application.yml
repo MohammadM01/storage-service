@@ -130,6 +130,19 @@ app:
     token-cleanup-batch-size: ${PASSWORD_RESET_CLEANUP_BATCH_SIZE:500}
     token-cleanup-retention-hours: ${PASSWORD_RESET_CLEANUP_RETENTION_HOURS:2}
     cleanup-interval-ms: ${PASSWORD_RESET_CLEANUP_INTERVAL_MS:900000}
+  mfa:
+    enabled: ${MFA_ENABLED:true}
+    issuer: ${MFA_ISSUER:OBSTRIX}
+    enrollment-ttl-minutes: ${MFA_ENROLLMENT_TTL_MINUTES:10}
+    challenge-ttl-minutes: ${MFA_CHALLENGE_TTL_MINUTES:5}
+    challenge-max-attempts: ${MFA_CHALLENGE_MAX_ATTEMPTS:5}
+    recovery-code-count: ${MFA_RECOVERY_CODE_COUNT:10}
+    encryption-key-id: ${MFA_ENCRYPTION_KEY_ID:}
+    encryption-key: ${MFA_ENCRYPTION_KEY:}
+    previous-keys: ${MFA_PREVIOUS_KEYS:}
+    cleanup-batch-size: ${MFA_CLEANUP_BATCH_SIZE:500}
+    cleanup-retention-hours: ${MFA_CLEANUP_RETENTION_HOURS:2}
+    cleanup-interval-ms: ${MFA_CLEANUP_INTERVAL_MS:900000}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

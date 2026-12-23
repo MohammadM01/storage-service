@@ -9,7 +9,7 @@
 | Service | Image | Network(s) | Exposed Host Port (Local Verify) | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `nginx` | `nginx/nginx-unprivileged:1.30.9-alpine` | `obstrix_edge_net` | `127.0.0.1:8188`, `127.0.0.1:9334` | Serves Vite SPA, proxies `/api/*` streaming, exposes locked-down S3 object gateway (`GET`/`PUT`/`HEAD`/`OPTIONS` on `/${S3_BUCKET}/*` only) |
-| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V16`, Spring Session JDBC, Spring Mail, local `S3Presigner`, background & malware scan workers |
+| `backend` | `eclipse-temurin:21.0.13.1_2-jre-alpine-3.24` (build: JDK 21) | `obstrix_edge_net`, `obstrix_data_net`, `obstrix_scanner_net` | **None** | Spring Boot 4 / Java 21 API, Flyway `V1`–`V17`, Spring Session JDBC, Spring Mail, TOTP MFA, local `S3Presigner`, background & malware scan workers |
 | `postgres` | `postgres:17.12-alpine` | `obstrix_data_net` (`internal: true`) | **None** | Metadata, sessions, quotas, sharing hashes, scan state, background jobs (`obstrix_deploy_postgres_data`) |
 | `seaweedfs` | `chrislusf/seaweedfs:4.58` | `obstrix_data_net`, `obstrix_edge_net` | **None** | Private S3-compatible object storage (`obstrix_deploy_seaweedfs_data`) |
 | `clamav` | `clamav/clamav:1.5.5-debian-unprivileged` | `obstrix_scanner_net` (`internal: true`), `obstrix_scanner_egress_net` | **None** | Streaming `INSTREAM` antivirus daemon + FreshClam signature updates (`obstrix_deploy_clamav_data`; `~1 GiB` RAM) |
@@ -86,7 +86,16 @@ function New-RandomHex([int]$Bytes = 24) {
 | `EMAIL_VERIFICATION_REQUIRED` | `true` | `true` *(recommended)* |
 | `SMTP_HOST` / `SMTP_PORT` | `127.0.0.1` / `1025` *(dev Mailpit)* | External SMTP host / `587` (`SMTP_AUTH=true`, `SMTP_STARTTLS=true`) |
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | `15` | `15` (single-use `#token=` links; reuses `SMTP_*` & `APP_PUBLIC_BASE_URL`) |
+| `MFA_ENABLED` | `true` | `true` (optional RFC 6238 TOTP 2FA; fails closed if key missing) |
+| `MFA_ENCRYPTION_KEY_ID` | `k1` | Active key identifier stored alongside each encrypted secret |
+| `MFA_ENCRYPTION_KEY` | *(Base64 32-byte key)* | Store strictly in secret manager, **never** inside PostgreSQL or Git |
+| `MFA_PREVIOUS_KEYS` | *(blank)* | Comma-separated `oldId:base64Key` entries during key rotation |
 | `ADMIN_BOOTSTRAP_EMAIL` | *(blank)* | Existing `ACTIVE`+`APPROVED`+**verified** user email (one-time only; never auto-verifies email) |
+
+### MFA Encryption-Key Backup, Rotation & Lost-Device Recovery
+- **Key backup:** Store `MFA_ENCRYPTION_KEY` in a separate secret store/offline encrypted backup from PostgreSQL dumps. Losing the key renders all encrypted TOTP secrets permanently unrecoverable (AES-256-GCM).
+- **Zero-downtime key rotation:** Move the old `k1:<oldKey>` entry to `MFA_PREVIOUS_KEYS`, set `MFA_ENCRYPTION_KEY_ID=k2` and `MFA_ENCRYPTION_KEY=<new32ByteBase64Key>`, restart backend, and new enrollments encrypt under `k2` while existing `k1` accounts continue decrypting cleanly until re-enrolled or re-encrypted.
+- **Lost-device recovery:** Users should first consume one of their `10` single-use recovery codes. If both authenticator and recovery codes are lost, there is **no** self-service email bypass (password reset intentionally preserves MFA). After out-of-band identity verification on the private host, an operator can remove `user_mfa_totp` and `mfa_recovery_codes` rows for that exact `user_id` and review `mfa_audit_events`.
 
 ### Secure Administrator Recovery Path (Unverified Admin)
 Privileged `/api/v1/admin/**` endpoints strictly require `email_verified = true` when `EMAIL_VERIFICATION_REQUIRED=true`.

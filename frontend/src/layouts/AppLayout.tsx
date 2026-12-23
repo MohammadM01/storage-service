@@ -9,6 +9,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Shield,
   ShieldCheck,
   Trash2,
   Upload,
@@ -42,6 +43,7 @@ function getPageTitle(pathname: string): string {
   if (pathname.startsWith("/shares")) return "Sharing Links";
   if (pathname.startsWith("/activity")) return "My Activity";
   if (pathname.startsWith("/trash")) return "Recycle Bin";
+  if (pathname.startsWith("/settings/security")) return "Security Settings";
   if (pathname.startsWith("/admin/users")) return "Administration / Users";
   if (pathname.startsWith("/admin/storage")) return "Administration / Storage";
   if (pathname.startsWith("/admin/transfers")) return "Administration / Transfers";
@@ -206,6 +208,17 @@ function SidebarContent({
               </>
             )}
           </NavLink>
+          <NavLink to="/settings/security" onClick={onNavigate} className={navClass} title="Security">
+            {({ isActive }) => (
+              <>
+                {isActive && !collapsed && (
+                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
+                )}
+                <Shield className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
+                {!collapsed && <span>Security</span>}
+              </>
+            )}
+          </NavLink>
         </div>
 
         {user?.role === "ADMIN" && (
@@ -294,6 +307,12 @@ function SidebarContent({
                   </p>
                 </div>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem asChild>
+                  <NavLink to="/settings/security" onClick={onNavigate} className="cursor-pointer">
+                    <Shield className="h-4 w-4" />
+                    Security settings
+                  </NavLink>
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => void handleLogout()}
                   disabled={loggingOut}

@@ -238,8 +238,13 @@ public class AdminUserManagementService {
                 WHERE user_id = ?
                 """, ts, ts, targetUserId);
 
-        // 1. Immediately delete all server-side Spring Sessions (PRINCIPAL_NAME stores lowercase email).
+        // 1. Immediately delete all server-side Spring Sessions and invalidate pending MFA challenges.
         int sessionsInvalidated = invalidateAllSessionsForEmail(target.email());
+        jdbcTemplate.update("""
+                UPDATE mfa_challenges
+                SET invalidated_at = GREATEST(created_at, ?)
+                WHERE user_id = ? AND consumed_at IS NULL AND invalidated_at IS NULL
+                """, ts, targetUserId);
 
         // 2. Revoke all active application-managed sharing links (preserved revoked on reactivation!).
         int sharesRevoked = jdbcTemplate.update("""

@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 06** — `57` active endpoints across `18` controllers; `3` account-deletion/recovery endpoints remain Deferred)
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 07** — `63` active endpoints across `19` controllers; `3` account-deletion/recovery endpoints remain Deferred)
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 
@@ -441,3 +441,15 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/auth/password-reset/request` | Public *(CSRF, IP-limited)* | Always returns generic `202 Accepted` (anti-enumeration, async SMTP). Issues `15m` `#token=` reset link strictly for verified, active, non-suspended, non-rejected accounts (`60s` cooldown + hourly cap). |
 | `POST` | `/api/v1/auth/password-reset/confirm` | Public *(CSRF, IP-limited)* | Accepts `{ token, password }` (`12–128` chars). Atomically consumes token, updates Argon2id password, revokes all sessions & remaining reset tokens, never auto-authenticates, and sends a change notification email. |
+
+### TOTP Two-Factor Authentication (`MfaController` — `6`, Phase 07)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/auth/mfa/status` | Session | Returns MFA availability, enabled/pending state, remaining recovery codes, and last `20` secret-free `mfa_audit_events`. |
+| `POST` | `/api/v1/auth/mfa/enroll/start` | Session *(CSRF)* | Verified/approved/active users only. Requires current password; creates `10m` `PENDING` AES-256-GCM secret and returns `{ manualKey, otpauthUri, expiresAt }` once (issuer `OBSTRIX`). |
+| `POST` | `/api/v1/auth/mfa/enroll/confirm` | Session *(CSRF)* | Verifies 6-digit OTP, marks `ENABLED`, records `last_used_time_step`, revokes other sessions, emails notice, and returns `10` single-use recovery codes once. |
+| `POST` | `/api/v1/auth/mfa/recovery-codes/regenerate` | Session *(CSRF)* | Requires current password + fresh OTP; replaces all recovery codes and revokes other sessions. |
+| `POST` | `/api/v1/auth/mfa/disable` | Session *(CSRF)* | Requires current password + valid OTP or recovery code; removes MFA state, invalidates challenges, and revokes other sessions (`204`). |
+| `POST` | `/api/v1/auth/mfa/verify` | Challenge Session *(CSRF, IP-limited)* | Completes 5-minute login challenge bound to `(userId, sessionId)` with OTP or single-use recovery code. Re-checks `REJECTED`/`SUSPENDED`, rotates session ID & CSRF token on success, and locks after `5` failed attempts (`429 MFA_CHALLENGE_LOCKED`). |
+
+- **Phase 07 error codes (RFC 9457, non-disclosing):** `MFA_ALREADY_ENABLED` (`409`), `MFA_NOT_ENABLED` (`409`), `MFA_NO_PENDING_ENROLLMENT` (`400`), `MFA_ENROLLMENT_EXPIRED` (`400`), `MFA_NOT_ELIGIBLE` (`403`), `MFA_UNAVAILABLE` (`503`), `INVALID_OTP` (`400`), `INVALID_RECOVERY_CODE` (`400`), `INVALID_MFA_CHALLENGE` (`401`), `MFA_CHALLENGE_LOCKED` (`429`), `INVALID_MFA_REQUEST` (`400`).

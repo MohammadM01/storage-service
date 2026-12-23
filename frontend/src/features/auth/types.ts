@@ -33,13 +33,16 @@ export interface RegisterResponse {
 }
 
 export interface LoginResponse {
-  userId: string;
-  email: string;
-  accountStatus: string;
-  approvalStatus: ApprovalStatus;
-  role: UserRole;
+  userId: string | null;
+  email: string | null;
+  accountStatus: string | null;
+  approvalStatus: ApprovalStatus | null;
+  role: UserRole | null;
   emailVerified: boolean;
   emailVerifiedAt?: string | null;
+  mfaRequired?: boolean;
+  challengeId?: string | null;
+  challengeExpiresAt?: string | null;
 }
 
 export interface ConfirmEmailResponse {
@@ -63,4 +66,31 @@ export interface PasswordResetRequestResponse {
 export interface PasswordResetConfirmResponse {
   reset: boolean;
   message: string;
+}
+
+export interface MfaAuditEvent {
+  eventId: string;
+  eventType: string;
+  detailCode: string | null;
+  occurredAt: string;
+}
+
+export interface MfaStatus {
+  mfaAvailable: boolean;
+  enabled: boolean;
+  pendingEnrollment: boolean;
+  pendingExpiresAt: string | null;
+  remainingRecoveryCodes: number;
+  enabledAt: string | null;
+  recentEvents: MfaAuditEvent[];
+}
+
+export interface MfaEnrollmentStart {
+  manualKey: string;
+  otpauthUri: string;
+  expiresAt: string;
+}
+
+export interface MfaRecoveryCodes {
+  recoveryCodes: string[];
 }

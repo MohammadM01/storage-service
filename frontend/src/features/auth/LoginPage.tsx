@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +10,7 @@ import { ApiClientError, toApiClientError } from "@/lib/errors";
 import { useAuth } from "./AuthContext";
 
 export function LoginPage() {
-  const { login, status, user } = useAuth();
+  const { login, completeMfaLogin, status, user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/";
@@ -22,6 +22,12 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Server-bound 5-minute MFA login challenge state (in-memory only — never stored in Web Storage).
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+
   if (status === "authenticated") {
     if (!user?.emailVerified) {
       return <Navigate to="/check-email" replace />;
@@ -31,6 +37,19 @@ export function LoginPage() {
     }
     return <Navigate to={from} replace />;
   }
+
+  const routeAfterAuth = (signedInEmail: string, emailVerified: boolean, approvalStatus: string) => {
+    if (!emailVerified) {
+      toast.info("Please verify your email address to continue.");
+      navigate("/check-email", { replace: true, state: { email: signedInEmail } });
+    } else if (approvalStatus === "PENDING_APPROVAL") {
+      toast.info("Your account is still under administrator review.");
+      navigate("/pending-approval", { replace: true });
+    } else {
+      toast.success("Signed in to OBSTRIX");
+      navigate(from, { replace: true });
+    }
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -44,17 +63,16 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      const signedIn = await login({ email: trimmedEmail, password });
-      if (!signedIn.emailVerified) {
-        toast.info("Please verify your email address to continue.");
-        navigate("/check-email", { replace: true, state: { email: signedIn.email } });
-      } else if (signedIn.approvalStatus === "PENDING_APPROVAL") {
-        toast.info("Your account is still under administrator review.");
-        navigate("/pending-approval", { replace: true });
-      } else {
-        toast.success("Signed in to OBSTRIX");
-        navigate(from, { replace: true });
+      const outcome = await login({ email: trimmedEmail, password });
+      if (outcome.kind === "mfa_required") {
+        setPassword("");
+        setChallengeId(outcome.challengeId);
+        setOtpCode("");
+        setRecoveryCode("");
+        setUseRecovery(false);
+        return;
       }
+      routeAfterAuth(outcome.user.email, outcome.user.emailVerified, outcome.user.approvalStatus);
     } catch (err) {
       const apiErr = err instanceof ApiClientError ? err : toApiClientError(err);
       if (apiErr.errorCode === "ACCOUNT_REJECTED") {
@@ -74,6 +92,155 @@ export function LoginPage() {
       setSubmitting(false);
     }
   };
+
+  const handleMfaSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!challengeId) return;
+    setErrorMessage(null);
+
+    if (!useRecovery && !/^[0-9]{6}$/.test(otpCode.trim())) {
+      setErrorMessage("Enter a valid 6-digit authenticator code.");
+      return;
+    }
+    if (useRecovery && recoveryCode.trim().length < 16) {
+      setErrorMessage("Enter a valid recovery code (XXXX-XXXX-XXXX-XXXX).");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const signedIn = await completeMfaLogin({
+        challengeId,
+        otpCode: useRecovery ? undefined : otpCode.trim(),
+        recoveryCode: useRecovery ? recoveryCode.trim() : undefined,
+      });
+      setChallengeId(null);
+      routeAfterAuth(signedIn.email, signedIn.emailVerified, signedIn.approvalStatus);
+    } catch (err) {
+      const apiErr = err instanceof ApiClientError ? err : toApiClientError(err);
+      setErrorMessage(apiErr.message);
+      if (
+        apiErr.errorCode === "INVALID_MFA_CHALLENGE" ||
+        apiErr.errorCode === "MFA_CHALLENGE_LOCKED"
+      ) {
+        setChallengeId(null);
+        setOtpCode("");
+        setRecoveryCode("");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (challengeId) {
+    return (
+      <AuthLayout
+        title="Two-factor verification"
+        subtitle={
+          useRecovery
+            ? "Enter one of your single-use OBSTRIX recovery codes."
+            : "Enter the 6-digit code from your authenticator app."
+        }
+      >
+        <div className="space-y-5">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-border bg-secondary/70 shadow-subtle">
+            {useRecovery ? (
+              <KeyRound className="h-8 w-8 text-primary" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="h-8 w-8 text-primary" aria-hidden="true" />
+            )}
+          </div>
+
+          <form onSubmit={(e) => void handleMfaSubmit(e)} className="space-y-4" noValidate>
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            {useRecovery ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="mfa-recovery-code">Recovery code</Label>
+                <Input
+                  id="mfa-recovery-code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  placeholder="XXXX-XXXX-XXXX-XXXX"
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  disabled={submitting}
+                  className="font-mono tracking-wider uppercase"
+                  required
+                />
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label htmlFor="mfa-otp-code">6-digit authenticator code</Label>
+                <Input
+                  id="mfa-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  disabled={submitting}
+                  className="text-center font-mono text-lg tracking-[0.35em]"
+                  required
+                />
+              </div>
+            )}
+
+            <p className="text-center text-[11px] text-muted-foreground">
+              This sign-in challenge expires after 5 minutes (maximum 5 attempts).
+            </p>
+
+            <Button type="submit" className="w-full" disabled={submitting}>
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {submitting ? "Verifying…" : "Verify and sign in"}
+            </Button>
+          </form>
+
+          <div className="flex flex-col gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={submitting}
+              onClick={() => {
+                setErrorMessage(null);
+                setUseRecovery((prev) => !prev);
+                setOtpCode("");
+                setRecoveryCode("");
+              }}
+            >
+              {useRecovery ? "Use authenticator app code" : "Use a recovery code instead"}
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full"
+              disabled={submitting}
+              onClick={() => {
+                setChallengeId(null);
+                setErrorMessage(null);
+                setOtpCode("");
+                setRecoveryCode("");
+              }}
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to sign in
+            </Button>
+          </div>
+        </div>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout

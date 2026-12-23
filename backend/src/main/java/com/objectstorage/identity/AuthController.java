@@ -56,6 +56,7 @@ class AuthController {
     private final SecurityContextRepository securityContextRepository;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final AuthService authService;
+    private final MfaService mfaService;
     private final InMemoryRateLimiter rateLimiter;
     private final Clock clock;
     private final ProblemDetailFactory problemDetailFactory;
@@ -68,6 +69,7 @@ class AuthController {
                    SecurityContextRepository securityContextRepository,
                    SessionAuthenticationStrategy sessionAuthenticationStrategy,
                    AuthService authService,
+                   MfaService mfaService,
                    InMemoryRateLimiter rateLimiter,
                    Clock clock,
                    ProblemDetailFactory problemDetailFactory,
@@ -79,6 +81,7 @@ class AuthController {
         this.securityContextRepository = Objects.requireNonNull(securityContextRepository);
         this.sessionAuthenticationStrategy = Objects.requireNonNull(sessionAuthenticationStrategy);
         this.authService = Objects.requireNonNull(authService);
+        this.mfaService = Objects.requireNonNull(mfaService);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.clock = Objects.requireNonNull(clock);
         this.problemDetailFactory = Objects.requireNonNull(problemDetailFactory);
@@ -117,7 +120,10 @@ class AuthController {
                          String approvalStatus,
                          String role,
                          boolean emailVerified,
-                         Instant emailVerifiedAt) {
+                         Instant emailVerifiedAt,
+                         boolean mfaRequired,
+                         UUID challengeId,
+                         Instant challengeExpiresAt) {
     }
 
     record CurrentUserResponse(UUID userId,
@@ -204,6 +210,22 @@ class AuthController {
             return null;
         }
 
+        // MFA gate: password alone NEVER creates an authenticated session for MFA-enabled accounts.
+        if (mfaService.isMfaEnabled(details.userId())) {
+            InMemoryRateLimiter.RateLimitDecision challengeDecision = rateLimiter.tryConsume(
+                    "mfa:challenge:user:" + details.userId(), 10, LOGIN_WINDOW);
+            if (!challengeDecision.allowed()) {
+                throw new RateLimitExceededException(challengeDecision.retryAfterSeconds());
+            }
+            httpRequest.getSession(true);
+            String challengeSessionId = httpRequest.changeSessionId();
+            MfaService.ChallengeDto challenge = mfaService.createLoginChallenge(
+                    details.userId(), challengeSessionId);
+            return ResponseEntity.ok(new LoginResponse(
+                    null, null, null, null, null, false, null,
+                    true, challenge.challengeId(), challenge.expiresAt()));
+        }
+
         // Store only the minimal safe principal with null credentials inside Spring Session JDBC.
         AuthenticatedUser safePrincipal = new AuthenticatedUser(details.userId(), details.email(), details.role());
         Authentication sessionAuth = UsernamePasswordAuthenticationToken.authenticated(
@@ -229,7 +251,8 @@ class AuthController {
                 details.approvalStatus().name(),
                 details.role().name(),
                 details.emailVerified(),
-                details.emailVerifiedAt()));
+                details.emailVerifiedAt(),
+                false, null, null));
     }
 
     @GetMapping("/me")

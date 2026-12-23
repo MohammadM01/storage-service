@@ -18,6 +18,7 @@ import { PendingApprovalPage } from "@/features/auth/PendingApprovalPage";
 import { ProtectedRoute } from "@/features/auth/ProtectedRoute";
 import { RegisterPage } from "@/features/auth/RegisterPage";
 import { ResetPasswordPage } from "@/features/auth/ResetPasswordPage";
+import { SecuritySettingsPage } from "@/features/auth/SecuritySettingsPage";
 import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage";
 import { FilesPage } from "@/features/files/FilesPage";
 import { TrashPage } from "@/features/files/TrashPage";
@@ -89,6 +90,7 @@ export default function App() {
                       <Route path="/shares" element={<SharesPage />} />
                       <Route path="/activity" element={<ActivityPage />} />
                       <Route path="/trash" element={<TrashPage />} />
+                      <Route path="/settings/security" element={<SecuritySettingsPage />} />
 
                       <Route element={<AdminRoute />}>
                         <Route path="/admin" element={<AdminLayout />}>

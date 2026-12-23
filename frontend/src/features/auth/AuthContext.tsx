@@ -15,15 +15,24 @@ import {
   setUnauthorizedHandler,
 } from "@/api/client";
 import { ApiClientError } from "@/lib/errors";
-import { fetchCurrentUser, loginUser, logoutUser, registerUser } from "./api";
+import { fetchCurrentUser, loginUser, logoutUser, registerUser, verifyMfaChallenge } from "./api";
 import type { AuthUser, CredentialsInput, RegisterInput, RegisterResponse } from "./types";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
+export type LoginOutcome =
+  | { kind: "authenticated"; user: AuthUser }
+  | { kind: "mfa_required"; challengeId: string; expiresAt: string | null };
+
 interface AuthContextValue {
   user: AuthUser | null;
   status: AuthStatus;
-  login: (input: CredentialsInput) => Promise<AuthUser>;
+  login: (input: CredentialsInput) => Promise<LoginOutcome>;
+  completeMfaLogin: (input: {
+    challengeId: string;
+    otpCode?: string;
+    recoveryCode?: string;
+  }) => Promise<AuthUser>;
   register: (input: RegisterInput) => Promise<RegisterResponse>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<AuthUser | null>;
@@ -89,14 +98,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [clearSessionState]);
 
-  const login = useCallback(
-    async (input: CredentialsInput): Promise<AuthUser> => {
-      const result = await loginUser(input);
+  const finalizeAuthenticatedSession = useCallback(
+    async (nextUserId: string | null): Promise<AuthUser> => {
       // Session ID rotated and pre-login CSRF token invalidated — fetch fresh token immediately.
       clearCsrfToken();
       await refreshCsrfToken();
-
-      if (lastUserIdRef.current && lastUserIdRef.current !== result.userId) {
+      if (lastUserIdRef.current && nextUserId && lastUserIdRef.current !== nextUserId) {
         queryClient.clear();
       }
       const profile = await fetchCurrentUser();
@@ -106,6 +113,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return profile;
     },
     [queryClient]
+  );
+
+  const login = useCallback(
+    async (input: CredentialsInput): Promise<LoginOutcome> => {
+      const result = await loginUser(input);
+      if (result.mfaRequired && result.challengeId) {
+        // Challenge session created server-side; NO full session exists yet.
+        return {
+          kind: "mfa_required",
+          challengeId: result.challengeId,
+          expiresAt: result.challengeExpiresAt ?? null,
+        };
+      }
+      const profile = await finalizeAuthenticatedSession(result.userId);
+      return { kind: "authenticated", user: profile };
+    },
+    [finalizeAuthenticatedSession]
+  );
+
+  const completeMfaLogin = useCallback(
+    async (input: { challengeId: string; otpCode?: string; recoveryCode?: string }): Promise<AuthUser> => {
+      const result = await verifyMfaChallenge(input);
+      return finalizeAuthenticatedSession(result.userId);
+    },
+    [finalizeAuthenticatedSession]
   );
 
   const register = useCallback(async (input: RegisterInput): Promise<RegisterResponse> => {
@@ -143,7 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSessionState]);
 
   return (
-    <AuthContext.Provider value={{ user, status, login, register, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, status, login, completeMfaLogin, register, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );
