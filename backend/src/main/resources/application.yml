@@ -120,6 +120,16 @@ app:
     from-address: ${EMAIL_FROM_ADDRESS:no-reply@obstrix.local}
     from-name: ${EMAIL_FROM_NAME:OBSTRIX}
     public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:5174}
+  password-reset:
+    enabled: ${PASSWORD_RESET_ENABLED:true}
+    token-ttl-minutes: ${PASSWORD_RESET_TOKEN_TTL_MINUTES:15}
+    resend-cooldown-seconds: ${PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:60}
+    max-requests-per-hour: ${PASSWORD_RESET_MAX_REQUESTS_PER_HOUR:5}
+    request-ip-max-per-hour: ${PASSWORD_RESET_REQUEST_IP_MAX_PER_HOUR:20}
+    confirm-ip-max-per-15m: ${PASSWORD_RESET_CONFIRM_IP_MAX_PER_15M:30}
+    token-cleanup-batch-size: ${PASSWORD_RESET_CLEANUP_BATCH_SIZE:500}
+    token-cleanup-retention-hours: ${PASSWORD_RESET_CLEANUP_RETENTION_HOURS:2}
+    cleanup-interval-ms: ${PASSWORD_RESET_CLEANUP_INTERVAL_MS:900000}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

@@ -55,3 +55,12 @@ export interface ResendEmailResponse {
   cooldownSeconds: number;
   message: string;
 }
+
+export interface PasswordResetRequestResponse {
+  message: string;
+}
+
+export interface PasswordResetConfirmResponse {
+  reset: boolean;
+  message: string;
+}

@@ -1,6 +1,6 @@
 # High-Level Design (HLD) — OBSTRIX
 
-> **Document Status:** Architecture Reference — **Core System Implemented & Locally Verified (Phase 05.2)**; public cloud deployment, password recovery email delivery, production SMTP provider, MFA, and distributed rate limiting remain deferred.
+> **Document Status:** Architecture Reference — **Core System Implemented & Locally Verified (Phase 06)**; public cloud deployment, production SMTP provider, account-deletion recovery endpoints, MFA, and distributed rate limiting remain deferred.
 > **Inputs:** [Requirements](01-requirements.md) · [Capacity Estimation](02-capacity-estimation.md)
 > **Scope:** Part 01 — Overall architecture, system boundaries, module responsibilities, data ownership, durable workflows, control/data plane separation, and finalized decisions (`RD-01`–`RD-05`). Database schemas, REST API contracts, Java interfaces, and LLD/class diagrams remain excluded.
 
@@ -24,7 +24,7 @@
 **OBSTRIX** is an independent, full-stack, S3-inspired object storage application built as a **modular monolith** in a single monorepo (`storage-service`).
 
 - **System purpose:** Provide private, authenticated, quota-enforced file storage with streaming transfers, versioning, resumable multipart uploads, revocable sharing, checksum verification, multi-layer content validation (Apache Tika Core, bounded OOXML, image dimensions), ClamAV `1.5.5` malware quarantine scanning, and durable failure recovery.
-- **Architectural style:** Single deployable Spring Boot `4.2.1` backend organized into cohesive feature packages (`identity`, `quota`, `file`, `upload`, `sharing`, `scanning`, `activity`, `admin`, `job`, `maintenance`, `storage`, `common`), paired with a React `19.3.1` SPA behind a Vite dev proxy (local) or unprivileged Nginx reverse proxy (deploy/demo), PostgreSQL `17.12` (`V1`–`V15`), SeaweedFS `4.58`, isolated ClamAV `1.5.5`, and local Mailpit `v1.35.1` SMTP capture.
+- **Architectural style:** Single deployable Spring Boot `4.2.1` backend organized into cohesive feature packages (`identity`, `quota`, `file`, `upload`, `sharing`, `scanning`, `activity`, `admin`, `job`, `maintenance`, `storage`, `common`), paired with a React `19.3.1` SPA behind a Vite dev proxy (local) or unprivileged Nginx reverse proxy (deploy/demo), PostgreSQL `17.12` (`V1`–`V16`), SeaweedFS `4.58`, isolated ClamAV `1.5.5`, and local Mailpit `v1.35.1` SMTP capture.
 - **System boundary:** Our application owns authentication, authorization, metadata, quotas, sharing rules, lifecycle states, **local pre-signed URL generation**, and durable workflow coordination. The object storage engine owns physical byte persistence, physical parts, and validation/execution of signed S3 requests.
 - **Metadata vs. physical content:** PostgreSQL holds structured, transactional state. Object storage holds binary payloads addressed strictly by internal generated identifiers — never by user-provided filenames.
 - **Primary architectural goals:** Correctness under concurrency, low memory usage via streaming, explicit eventual consistency between database and storage, strict per-user isolation, vendor portability through a `StorageProvider` abstraction, and operational simplicity for local and budget single-node deployment.

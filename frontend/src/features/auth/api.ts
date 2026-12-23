@@ -4,6 +4,8 @@ import type {
   ConfirmEmailResponse,
   CredentialsInput,
   LoginResponse,
+  PasswordResetConfirmResponse,
+  PasswordResetRequestResponse,
   RegisterInput,
   RegisterResponse,
   ResendEmailResponse,
@@ -49,6 +51,25 @@ export async function resendVerificationEmail(email?: string): Promise<ResendEma
   const res = await apiClient.post<ResendEmailResponse>(
     "/api/v1/auth/email-verification/resend",
     body
+  );
+  return res.data;
+}
+
+export async function requestPasswordReset(email: string): Promise<PasswordResetRequestResponse> {
+  const res = await apiClient.post<PasswordResetRequestResponse>(
+    "/api/v1/auth/password-reset/request",
+    { email: email.trim() }
+  );
+  return res.data;
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  password: string
+): Promise<PasswordResetConfirmResponse> {
+  const res = await apiClient.post<PasswordResetConfirmResponse>(
+    "/api/v1/auth/password-reset/confirm",
+    { token, password }
   );
   return res.data;
 }

@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 05** — `55` active endpoints across `17` controllers; `3` account recovery/deletion endpoints remain Deferred pending production email provider)
+> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 06** — `57` active endpoints across `18` controllers; `3` account-deletion/recovery endpoints remain Deferred)
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 
@@ -435,3 +435,9 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
   - `400 Bad Request` — `INVALID_OR_EXPIRED_TOKEN`: generic error for malformed, expired, invalidated, replayed, or already-verified claim token (never echoes raw token).
   - `429 Too Many Requests` — `RESEND_COOLDOWN` / `RESEND_LIMIT_EXCEEDED`: authenticated resend throttled (`Retry-After` header included).
   - `503 Service Unavailable` — `EMAIL_DELIVERY_UNAVAILABLE`: SMTP temporarily unreachable during authenticated resend.
+
+### Forgot Password & Password Recovery (`PasswordResetController` — `2`, Phase 06)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/password-reset/request` | Public *(CSRF, IP-limited)* | Always returns generic `202 Accepted` (anti-enumeration, async SMTP). Issues `15m` `#token=` reset link strictly for verified, active, non-suspended, non-rejected accounts (`60s` cooldown + hourly cap). |
+| `POST` | `/api/v1/auth/password-reset/confirm` | Public *(CSRF, IP-limited)* | Accepts `{ token, password }` (`12–128` chars). Atomically consumes token, updates Argon2id password, revokes all sessions & remaining reset tokens, never auto-authenticates, and sends a change notification email. |

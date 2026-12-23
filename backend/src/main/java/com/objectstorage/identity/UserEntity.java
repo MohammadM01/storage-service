@@ -364,6 +364,28 @@ class UserEntity implements Persistable<UUID> {
         this.updatedAt = ts;
     }
 
+    /**
+     * Replaces the password hash for an eligible verified, active, non-restricted account.
+     * Never alters role, approval status, or email verification state.
+     */
+    void resetPassword(String encodedArgon2Hash, Instant at) {
+        if (this.accountStatus != AccountStatus.ACTIVE) {
+            throw new IllegalStateException("Only ACTIVE accounts can reset password");
+        }
+        if (!this.emailVerified) {
+            throw new IllegalStateException("Only verified accounts can reset password");
+        }
+        if (this.approvalStatus == ApprovalStatus.REJECTED || this.approvalStatus == ApprovalStatus.SUSPENDED) {
+            throw new IllegalStateException("Restricted accounts cannot reset password");
+        }
+        String validHash = validatePasswordHash(encodedArgon2Hash);
+        if (UNSET_PASSWORD_HASH.equals(validHash)) {
+            throw new IllegalArgumentException("Password hash must be a usable encoded credential");
+        }
+        this.passwordHash = validHash;
+        this.updatedAt = monotonicTimestamp(at);
+    }
+
     boolean hasUsablePassword() {
         return !UNSET_PASSWORD_HASH.equals(this.passwordHash);
     }

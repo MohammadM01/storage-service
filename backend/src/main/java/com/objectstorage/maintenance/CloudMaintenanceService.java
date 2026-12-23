@@ -3,6 +3,7 @@ package com.objectstorage.maintenance;
 import com.objectstorage.file.ObjectCleanupWorker;
 import com.objectstorage.file.ObjectCleanupWorker.CleanupRunSummary;
 import com.objectstorage.identity.EmailVerificationService;
+import com.objectstorage.identity.PasswordResetService;
 import com.objectstorage.upload.MultipartExpiryWorker;
 import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
 import com.objectstorage.upload.MultipartVerificationWorker;
@@ -26,6 +27,7 @@ public class CloudMaintenanceService {
     private final MultipartExpiryWorker expiryWorker;
     private final ObjectCleanupWorker cleanupWorker;
     private final EmailVerificationService emailVerificationService;
+    private final PasswordResetService passwordResetService;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
 
@@ -33,12 +35,14 @@ public class CloudMaintenanceService {
                             MultipartExpiryWorker expiryWorker,
                             ObjectCleanupWorker cleanupWorker,
                             EmailVerificationService emailVerificationService,
+                            PasswordResetService passwordResetService,
                             JdbcTemplate jdbcTemplate,
                             Clock clock) {
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
         this.expiryWorker = Objects.requireNonNull(expiryWorker);
         this.cleanupWorker = Objects.requireNonNull(cleanupWorker);
         this.emailVerificationService = Objects.requireNonNull(emailVerificationService);
+        this.passwordResetService = Objects.requireNonNull(passwordResetService);
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
         this.clock = Objects.requireNonNull(clock);
     }
@@ -50,7 +54,8 @@ public class CloudMaintenanceService {
             int expiredTrashTransitioned,
             CleanupRunSummary objectCleanup,
             int expiredSessionsDeleted,
-            int expiredVerificationTokensDeleted
+            int expiredVerificationTokensDeleted,
+            int expiredPasswordResetTokensDeleted
     ) {
     }
 
@@ -64,7 +69,9 @@ public class CloudMaintenanceService {
                 "DELETE FROM SPRING_SESSION WHERE EXPIRY_TIME < ?",
                 now.toEpochMilli());
         int verificationTokensDeleted = emailVerificationService.cleanupExpiredTokensBatch();
+        int passwordResetTokensDeleted = passwordResetService.cleanupExpiredTokensBatch();
         return new MaintenanceReport(
-                now, verifications, expiry, trashTransitioned, cleanup, sessionsDeleted, verificationTokensDeleted);
+                now, verifications, expiry, trashTransitioned, cleanup,
+                sessionsDeleted, verificationTokensDeleted, passwordResetTokensDeleted);
     }
 }

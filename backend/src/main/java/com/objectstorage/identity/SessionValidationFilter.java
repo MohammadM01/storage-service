@@ -160,6 +160,8 @@ class SessionValidationFilter extends OncePerRequestFilter {
                 || "/api/v1/auth/register".equals(path)
                 || "/api/v1/auth/email-verification/confirm".equals(path)
                 || "/api/v1/auth/email-verification/resend".equals(path)
+                || "/api/v1/auth/password-reset/request".equals(path)
+                || "/api/v1/auth/password-reset/confirm".equals(path)
                 || "/actuator/health".equals(path);
     }
 
@@ -178,6 +180,8 @@ class SessionValidationFilter extends OncePerRequestFilter {
                 || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/login".equals(path))
                 || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/email-verification/confirm".equals(path))
                 || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/email-verification/resend".equals(path))
+                || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/password-reset/request".equals(path))
+                || ("POST".equalsIgnoreCase(method) && "/api/v1/auth/password-reset/confirm".equals(path))
                 || ("GET".equalsIgnoreCase(method) && "/actuator/health".equals(path));
     }
 

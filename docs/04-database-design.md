@@ -467,7 +467,8 @@ All `14` Flyway migrations under `backend/src/main/resources/db/migration/` are 
 | **`V13`** | `V13__add_provider_version_id.sql` | Optional `provider_version_id` on `file_versions` for object-versioned S3 providers *(immutable checksum)* |
 | **`V14`** | `V14__add_malware_scanning.sql` | Malware scan metadata on `file_versions` (`scan_status`, `scan_attempts`, `scan_requested_at`, `scan_started_at`, `scan_completed_at`, `scan_engine_version`, `scan_signature_date`, `scan_threat_name`, `scan_error_code`), `chk_file_versions_scan_*` constraints, `idx_file_versions_scan_status`, `PENDING_SCAN` upload state, `MALWARE_SCAN` job type, and scan activity events |
 | **`V15`** | `V15__add_email_verification.sql` | `users.email_verified` (`DEFAULT FALSE`), `users.email_verified_at` + consistency `CHECK`, `email_verification_tokens` (SHA-256 `token_hash` unique, `expires_at`, `consumed_at`, `invalidated_at`, resend cooldown & active expiry indexes). Existing accounts safely remain unverified. |
+| **`V16`** | `V16__add_password_reset_tokens.sql` | Dedicated `password_reset_tokens` table physically separating forgot-password tokens from `recovery_tokens` (account deletion recovery) and `email_verification_tokens` (email verification/claim). SHA-256 `token_hash` unique + regex `CHECK`, cooldown & active expiry indexes. |
 
-> **Total implemented tables (`V1`–`V15`):** `17` tables (`15` application tables + `2` Spring Session JDBC tables, excluding `flyway_schema_history`).
+> **Total implemented tables (`V1`–`V16`):** `18` tables (`16` application tables + `2` Spring Session JDBC tables, excluding `flyway_schema_history`).
 
 > **Quarantine enforcement:** Every newly uploaded or assembled version starts outside active downloadable/shareable visibility until `MalwareScanWorker` persists `scan_status = 'CLEAN'`. `INFECTED` versions transition to `PENDING_CLEANUP` so `ObjectCleanupWorker` physically deletes object bytes before held quota is released.

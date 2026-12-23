@@ -57,7 +57,7 @@ flowchart LR
     subgraph Internal["Private Docker Network (obstrix-dev / obstrix-deploy)"]
         Backend["Spring Boot 4 API (Java 21)\nModular Monolith + S3Presigner\n(:8081 dev / internal deploy)"]
         Workers["Durable Workers\nVerify · MalwareScan · Cleanup · Expiry"]
-        PG[("PostgreSQL 17.12\nFlyway V1–V15\n15 app + 2 session tables")]
+        PG[("PostgreSQL 17.12\nFlyway V1–V16\n16 app + 2 session tables")]
         S3[("SeaweedFS 4.58\nPrivate S3 Bucket\nUUID Object Keys")]
         ClamAV[("ClamAV 1.5.5\nclamd + FreshClam\nzINSTREAM :3310")]
     end
@@ -129,6 +129,7 @@ sequenceDiagram
 | Advanced File Validation | Implemented | Apache Tika Core `4.3.0` byte-only detection, MP4 `ftyp` check, inline text NUL scan, bounded OOXML & image-dimension validators |
 | Malware Scanning & Quarantine | Implemented | Official ClamAV `1.5.5` `zINSTREAM`, FreshClam updates, fail-closed quarantine, durable retry worker, admin health & real stats |
 | Email Ownership Verification | Implemented | Spring Mail + Mailpit dev SMTP (`:1025`/`:8025`), email-first passwordless registration (`!UNSET!` until verified), `#token=` URL fragment links, 256-bit SHA-256 single-use tokens (`30m` TTL), `60s` cooldown + hourly/IP limits, atomic claim + session invalidation, admin approval gate |
+| Forgot Password & Recovery | Implemented | Purpose-separated `password_reset_tokens` (`V16`), verified/active accounts only, async anti-enumeration `202` + `15m` TTL + `#token=` fragment links, `60s` cooldown + hourly/IP limits, atomic reset + full session revocation + security notification email |
 | Versioning & Recycle Bin | Implemented | Up to `5` retained immutable versions, `ETag`/`If-Match` (`412`), `7d` soft-delete retention, idempotent async purge (`202`) |
 | Quotas & Platform Budget | Implemented | `2 GiB` default per user, pessimistic row locks (`FOR NO KEY UPDATE`), disjoint 5-bucket accounting, global `platform_storage_config` cap |
 | Sharing & Activity Telemetry | Implemented | Hashed one-time share URLs, owner-scoped `My Activity`, admin analytics + append-only `admin_audit_logs` |
@@ -171,7 +172,7 @@ Verified directly from `backend/pom.xml`, `frontend/package.json`, and `compose.
 | :--- | :--- |
 | **Backend** | Java `21` LTS (Eclipse Temurin), Spring Boot `4.2.1`, Spring Security `7.2.1`, Spring Session JDBC, Spring Data JPA, Flyway, AWS SDK for Java v2 `2.61.4` (`s3`, `apache5-client`), BouncyCastle `1.87` (Argon2id), Apache Tika Core `4.3.0` |
 | **Frontend** | React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.4`, Tailwind CSS `4.3.5`, Radix UI primitives, TanStack Query `5.108.9`, Axios `1.22.0`, Recharts `3.11.3`, `@noble/hashes` `2.5.1`, Sonner `2.0.8`, Lucide React `1.94.0` |
-| **Data & Security Infra** | PostgreSQL `17.12-alpine` (`V1`–`V15`), SeaweedFS `4.58`, ClamAV `1.5.5-debian-unprivileged`, Mailpit `v1.35.1` (dev SMTP `:1025` / UI `:8025`) |
+| **Data & Security Infra** | PostgreSQL `17.12-alpine` (`V1`–`V16`), SeaweedFS `4.58`, ClamAV `1.5.5-debian-unprivileged`, Mailpit `v1.35.1` (dev SMTP `:1025` / UI `:8025`) |
 | **Packaging & Proxy** | Docker Compose (`compose.yaml`, `compose.deploy.yaml`, `compose.demo.yaml`, `compose.https.yaml`), `nginx/nginx-unprivileged:1.30.9-alpine` |
 | **Testing** | JUnit Jupiter, Mockito, Testcontainers `2.0.5` (PostgreSQL + SeaweedFS) |
 

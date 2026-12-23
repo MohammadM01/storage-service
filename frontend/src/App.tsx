@@ -12,10 +12,12 @@ import { AdminLayout } from "@/features/admin/AdminLayout";
 import { AdminRoute } from "@/features/admin/AdminRoute";
 import { AuthProvider, useAuth } from "@/features/auth/AuthContext";
 import { CheckEmailPage } from "@/features/auth/CheckEmailPage";
+import { ForgotPasswordPage } from "@/features/auth/ForgotPasswordPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { PendingApprovalPage } from "@/features/auth/PendingApprovalPage";
 import { ProtectedRoute } from "@/features/auth/ProtectedRoute";
 import { RegisterPage } from "@/features/auth/RegisterPage";
+import { ResetPasswordPage } from "@/features/auth/ResetPasswordPage";
 import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage";
 import { FilesPage } from "@/features/files/FilesPage";
 import { TrashPage } from "@/features/files/TrashPage";
@@ -75,6 +77,8 @@ export default function App() {
                 <Routes>
                   <Route path="/login" element={<LoginPage />} />
                   <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                  <Route path="/reset-password" element={<ResetPasswordPage />} />
                   <Route path="/check-email" element={<CheckEmailPage />} />
                   <Route path="/verify-email" element={<VerifyEmailPage />} />
                   <Route path="/pending-approval" element={<PendingApprovalPage />} />
