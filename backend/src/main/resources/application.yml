@@ -153,6 +153,13 @@ app:
     signin-notice-max-per-hour: ${SESSION_SIGNIN_NOTICE_MAX_PER_HOUR:5}
     trusted-proxies: ${SESSION_TRUSTED_PROXIES:}
     notifications-enabled: ${SESSION_NOTIFICATIONS_ENABLED:true}
+  rate-limit:
+    store: ${RATE_LIMIT_STORE:postgres}
+    hmac-secret: ${RATE_LIMIT_HMAC_SECRET:}
+    cleanup-enabled: ${RATE_LIMIT_CLEANUP_ENABLED:true}
+    cleanup-batch-size: ${RATE_LIMIT_CLEANUP_BATCH_SIZE:500}
+    cleanup-interval-ms: ${RATE_LIMIT_CLEANUP_INTERVAL_MS:900000}
+    unavailable-retry-after-seconds: ${RATE_LIMIT_UNAVAILABLE_RETRY_AFTER_SECONDS:5}
   quota:
     default-bytes: ${DEFAULT_USER_QUOTA_BYTES:2147483648}
     platform-budget-bytes: ${PLATFORM_STORAGE_BUDGET_BYTES:7516192768}

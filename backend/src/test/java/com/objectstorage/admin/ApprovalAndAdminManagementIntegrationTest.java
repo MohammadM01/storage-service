@@ -1,7 +1,7 @@
 package com.objectstorage.admin;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.quota.QuotaService;
 import com.objectstorage.storage.ObjectStoragePort;
 import com.objectstorage.storage.PutReceipt;
@@ -81,7 +81,7 @@ class ApprovalAndAdminManagementIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private QuotaService quotaService;

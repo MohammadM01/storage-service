@@ -30,7 +30,7 @@ function Stop-ObstrixPortListener([int]$Port, [string]$Label, [string[]]$Allowed
             Write-Host "[OBSTRIX] Stopping $Label PID=$procId ($name)..." -ForegroundColor Yellow
             Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
         } else {
-            Write-Warning "[OBSTRIX] Skipping PID=$procId ($name) on :$Port — does not look OBSTRIX-owned."
+            Write-Warning "[OBSTRIX] Skipping PID=$procId ($name) on :$Port - does not look OBSTRIX-owned."
         }
     }
 }

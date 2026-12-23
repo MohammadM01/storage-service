@@ -44,7 +44,7 @@ class MfaController {
     private final IpAddressMasker ipAddressMasker;
     private final SecurityContextRepository securityContextRepository;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final ProblemDetailFactory problemDetailFactory;
     private final Clock clock;
 
@@ -54,7 +54,7 @@ class MfaController {
                   IpAddressMasker ipAddressMasker,
                   SecurityContextRepository securityContextRepository,
                   SessionAuthenticationStrategy sessionAuthenticationStrategy,
-                  InMemoryRateLimiter rateLimiter,
+                  RateLimiter rateLimiter,
                   ProblemDetailFactory problemDetailFactory,
                   Clock clock) {
         this.mfaService = Objects.requireNonNull(mfaService);
@@ -142,7 +142,7 @@ class MfaController {
     ResponseEntity<?> verifyChallenge(@Valid @RequestBody ChallengeVerifyRequest body,
                                       HttpServletRequest httpRequest,
                                       HttpServletResponse httpResponse) throws Exception {
-        enforceRate("mfa:verify:ip:" + httpRequest.getRemoteAddr(), 20, Duration.ofMinutes(15));
+        enforceRate("mfa:verify:ip:" + ipAddressMasker.resolveEffectiveIp(httpRequest), 20, Duration.ofMinutes(15));
         HttpSession existingSession = httpRequest.getSession(false);
         if (existingSession == null) {
             problemDetailFactory.writeResponse(
@@ -217,7 +217,7 @@ class MfaController {
     }
 
     private void enforceRate(String key, int max, Duration window) {
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(key, max, window);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(key, max, window);
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
         }

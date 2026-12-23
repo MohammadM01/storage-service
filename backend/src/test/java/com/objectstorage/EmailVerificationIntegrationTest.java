@@ -5,7 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.objectstorage.identity.EmailVerificationEmailSender;
 import com.objectstorage.identity.EmailVerificationService;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.identity.PasswordHasher;
 import com.objectstorage.maintenance.CloudMaintenanceService;
 import org.junit.jupiter.api.BeforeEach;
@@ -127,7 +127,7 @@ class EmailVerificationIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private CapturingEmailSender mailSender;

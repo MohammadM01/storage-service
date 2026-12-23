@@ -59,7 +59,7 @@ class AuthController {
     private final MfaService mfaService;
     private final UserSessionService userSessionService;
     private final IpAddressMasker ipAddressMasker;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final Clock clock;
     private final ProblemDetailFactory problemDetailFactory;
     private final String sessionCookieName;
@@ -74,7 +74,7 @@ class AuthController {
                    MfaService mfaService,
                    UserSessionService userSessionService,
                    IpAddressMasker ipAddressMasker,
-                   InMemoryRateLimiter rateLimiter,
+                   RateLimiter rateLimiter,
                    Clock clock,
                    ProblemDetailFactory problemDetailFactory,
                    @Value("${server.servlet.session.cookie.name:SESSION}") String sessionCookieName,
@@ -146,17 +146,18 @@ class AuthController {
     ResponseEntity<?> login(@Valid @RequestBody LoginRequest request,
                             HttpServletRequest httpRequest,
                             HttpServletResponse httpResponse) throws Exception {
-        String ipKey = "login:fail:ip:" + httpRequest.getRemoteAddr();
+        String clientIp = ipAddressMasker.resolveEffectiveIp(httpRequest);
+        String ipKey = "login:fail:ip:" + clientIp;
         String emailKey = "login:fail:email:" + request.email();
 
         // Atomically reserve admission permits BEFORE Argon2id hashing so simultaneous requests
         // cannot bypass the 5-attempt window via a check-then-act race (zero lock held during hashing).
-        InMemoryRateLimiter.Permit ipPermit =
+        RateLimiter.Permit ipPermit =
                 rateLimiter.tryAcquire(ipKey, LOGIN_MAX_FAILURES_PER_WINDOW, LOGIN_WINDOW);
         if (!ipPermit.allowed()) {
             throw new RateLimitExceededException(ipPermit.retryAfterSeconds());
         }
-        InMemoryRateLimiter.Permit emailPermit =
+        RateLimiter.Permit emailPermit =
                 rateLimiter.tryAcquire(emailKey, LOGIN_MAX_FAILURES_PER_WINDOW, LOGIN_WINDOW);
         if (!emailPermit.allowed()) {
             rateLimiter.release(ipPermit);
@@ -223,7 +224,7 @@ class AuthController {
 
         // MFA gate: password alone NEVER creates an authenticated session for MFA-enabled accounts.
         if (mfaService.isMfaEnabled(details.userId())) {
-            InMemoryRateLimiter.RateLimitDecision challengeDecision = rateLimiter.tryConsume(
+            RateLimiter.RateLimitDecision challengeDecision = rateLimiter.tryConsume(
                     "mfa:challenge:user:" + details.userId(), 10, LOGIN_WINDOW);
             if (!challengeDecision.allowed()) {
                 throw new RateLimitExceededException(challengeDecision.retryAfterSeconds());

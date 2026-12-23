@@ -3,7 +3,7 @@ package com.objectstorage.upload;
 import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthenticatedUser;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.storage.StorageProperties;
 import com.objectstorage.upload.DirectMultipartService.ConfirmPartResult;
 import com.objectstorage.upload.DirectMultipartService.PresignedPartDto;
@@ -54,20 +54,21 @@ import java.util.UUID;
 @RequestMapping("/api/v1/uploads/multipart")
 class MultipartUploadController {
 
+    private static final int MAX_INIT_PER_MIN = 20;
     private static final int MAX_VERIFY_POLLS_PER_MIN = 60;
     private static final Duration VERIFY_RATE_WINDOW = Duration.ofMinutes(1);
 
     private final MultipartUploadService multipartService;
     private final DirectMultipartService directMultipartService;
     private final MultipartVerificationWorker verificationWorker;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
     private final long inlineVerifyMaxBytes;
 
     MultipartUploadController(MultipartUploadService multipartService,
                               DirectMultipartService directMultipartService,
                               MultipartVerificationWorker verificationWorker,
-                              InMemoryRateLimiter rateLimiter,
+                              RateLimiter rateLimiter,
                               ObjectProvider<StorageProperties> storagePropertiesProvider,
                               @Value("${app.multipart.inline-verification-max-bytes:67108864}") long inlineVerifyMaxBytes) {
         this.multipartService = Objects.requireNonNull(multipartService);
@@ -136,6 +137,11 @@ class MultipartUploadController {
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @Valid @RequestBody InitiateRequest request) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "upload:mp-init:user:" + principal.userId(), MAX_INIT_PER_MIN, VERIFY_RATE_WINDOW);
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
 
         InitiateResult result = multipartService.initiate(new InitiateCommand(
                 principal.userId(),
@@ -286,7 +292,7 @@ class MultipartUploadController {
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable("uploadId") UUID uploadId) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
-        var limit = rateLimiter.tryConsume(
+        var limit = rateLimiter.tryConsumeTokenBucket(
                 "mp:verify:user:" + principal.userId(), MAX_VERIFY_POLLS_PER_MIN, VERIFY_RATE_WINDOW);
         if (!limit.allowed()) {
             throw new RateLimitExceededException(limit.retryAfterSeconds());

@@ -1,7 +1,7 @@
 package com.objectstorage;
 
 import com.eatthepath.otp.TimeBasedOneTimePasswordGenerator;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.identity.MfaNotificationSender;
 import com.objectstorage.identity.MfaService;
 import com.objectstorage.identity.PasswordHasher;
@@ -192,7 +192,7 @@ class MfaIntegrationTest {
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired PasswordHasher passwordHasher;
-    @Autowired InMemoryRateLimiter rateLimiter;
+    @Autowired RateLimiter rateLimiter;
     @Autowired ObjectMapper objectMapper;
     @Autowired MutableClock clock;
     @Autowired CapturingMfaNoticeSender mfaNotices;
@@ -377,7 +377,7 @@ class MfaIntegrationTest {
         String ch2 = objectMapper.readTree(postJson(c2, "/api/v1/auth/login", loginBody(email, PW), csrf2).body())
                 .get("challengeId").asText();
 
-        // Notice creating ch2 invalidated ch1 — test simultaneous verification against a single challenge too,
+        // Notice creating ch2 invalidated ch1 â€” test simultaneous verification against a single challenge too,
         // plus verify ch1 is invalidated!
         assertEquals(401, postJson(c1, "/api/v1/auth/mfa/verify",
                 "{\"challengeId\":\"" + ch1 + "\",\"otpCode\":\"" + otp + "\"}", csrf1).statusCode());

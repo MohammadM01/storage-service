@@ -207,6 +207,23 @@ public class GlobalExceptionHandler {
                 .body(problem);
     }
 
+    @ExceptionHandler(RateLimitServiceUnavailableException.class)
+    public ResponseEntity<ProblemDetail> handleRateLimitUnavailable(RateLimitServiceUnavailableException ex,
+                                                                    HttpServletRequest request) {
+        ProblemDetail problem = problemDetailFactory.create(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "rate-limiter-unavailable",
+                "Service Temporarily Unavailable",
+                "Request throttling is temporarily unavailable. Please retry shortly.",
+                "RATE_LIMITER_UNAVAILABLE",
+                request);
+        return ResponseEntity
+                .status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException ex,
                                                                HttpServletRequest request) {

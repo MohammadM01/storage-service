@@ -2,7 +2,7 @@ package com.objectstorage;
 
 import com.objectstorage.common.web.CorrelationIdFilter;
 import com.objectstorage.identity.EncodedPassword;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.identity.PasswordHasher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,7 +62,7 @@ class RegistrationApiIntegrationTest {
     private PasswordHasher passwordHasher;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private DataSource dataSource;

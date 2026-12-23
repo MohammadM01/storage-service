@@ -33,16 +33,19 @@ class EmailVerificationController {
 
     private final EmailVerificationService verificationService;
     private final EmailVerificationProperties properties;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
+    private final IpAddressMasker ipAddressMasker;
     private final ProblemDetailFactory problemDetailFactory;
 
     EmailVerificationController(EmailVerificationService verificationService,
                                 EmailVerificationProperties properties,
-                                InMemoryRateLimiter rateLimiter,
+                                RateLimiter rateLimiter,
+                                IpAddressMasker ipAddressMasker,
                                 ProblemDetailFactory problemDetailFactory) {
         this.verificationService = Objects.requireNonNull(verificationService);
         this.properties = Objects.requireNonNull(properties);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
+        this.ipAddressMasker = Objects.requireNonNull(ipAddressMasker);
         this.problemDetailFactory = Objects.requireNonNull(problemDetailFactory);
     }
 
@@ -88,8 +91,8 @@ class EmailVerificationController {
     @PostMapping("/confirm")
     ResponseEntity<ConfirmResponse> confirm(@Valid @RequestBody ConfirmRequest request,
                                             HttpServletRequest httpRequest) {
-        String ipKey = "email-verify:confirm:ip:" + httpRequest.getRemoteAddr();
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
+        String ipKey = "email-verify:confirm:ip:" + ipAddressMasker.resolveEffectiveIp(httpRequest);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
                 ipKey, properties.getConfirmIpMaxPer15m(), Duration.ofMinutes(15));
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
@@ -109,8 +112,8 @@ class EmailVerificationController {
                              @Valid @RequestBody(required = false) ResendRequest body,
                              HttpServletRequest httpRequest,
                              HttpServletResponse httpResponse) throws Exception {
-        String ipKey = "email-verify:resend:ip:" + httpRequest.getRemoteAddr();
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
+        String ipKey = "email-verify:resend:ip:" + ipAddressMasker.resolveEffectiveIp(httpRequest);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
                 ipKey, properties.getResendIpMaxPerHour(), Duration.ofHours(1));
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());

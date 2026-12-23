@@ -1,7 +1,7 @@
 package com.objectstorage.admin;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -109,7 +109,7 @@ class AdminAndActivityIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;

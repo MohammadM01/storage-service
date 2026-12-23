@@ -5,7 +5,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.objectstorage.common.web.CorrelationIdFilter;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -59,7 +59,7 @@ class QuotaApiIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private DataSource dataSource;

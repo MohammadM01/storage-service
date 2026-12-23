@@ -51,7 +51,7 @@ public class UserSessionService {
     private final DeviceInfoParser deviceInfoParser;
     private final IpAddressMasker ipAddressMasker;
     private final SessionNotificationSender notificationSender;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final SessionProperties properties;
     private final Clock clock;
     private final Executor mailExecutor;
@@ -65,7 +65,7 @@ public class UserSessionService {
                               DeviceInfoParser deviceInfoParser,
                               IpAddressMasker ipAddressMasker,
                               SessionNotificationSender notificationSender,
-                              InMemoryRateLimiter rateLimiter,
+                              RateLimiter rateLimiter,
                               SessionProperties properties,
                               Clock clock) {
         this(jdbcTemplate, transactionTemplate, userRepository, passwordHasher, mfaService,
@@ -81,7 +81,7 @@ public class UserSessionService {
                        DeviceInfoParser deviceInfoParser,
                        IpAddressMasker ipAddressMasker,
                        SessionNotificationSender notificationSender,
-                       InMemoryRateLimiter rateLimiter,
+                       RateLimiter rateLimiter,
                        SessionProperties properties,
                        Clock clock,
                        Executor mailExecutor) {
@@ -756,12 +756,12 @@ public class UserSessionService {
         // Deduplicate per (user, browser, os, maskedIp) window AND cap hourly alerts per account.
         String dedupKey = "signin:notice:" + userId + ":" + device.browserName()
                 + ":" + device.osName() + ":" + maskedIp;
-        InMemoryRateLimiter.RateLimitDecision dedup = rateLimiter.tryConsume(
+        RateLimiter.RateLimitDecision dedup = rateLimiter.tryConsume(
                 dedupKey, 1, Duration.ofMinutes(properties.getSigninNoticeDedupMinutes()));
         if (!dedup.allowed()) {
             return;
         }
-        InMemoryRateLimiter.RateLimitDecision hourly = rateLimiter.tryConsume(
+        RateLimiter.RateLimitDecision hourly = rateLimiter.tryConsume(
                 "signin:notice:hour:" + userId, properties.getSigninNoticeMaxPerHour(), Duration.ofHours(1));
         if (!hourly.allowed()) {
             return;

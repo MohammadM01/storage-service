@@ -96,6 +96,11 @@ app:
   maintenance:
     # Required secret for GET /api/internal/maintenance (Authorization: Bearer <CRON_SECRET>). Fails closed when empty.
     cron-secret: ${CRON_SECRET:}
+  rate-limit:
+    store: ${RATE_LIMIT_STORE:postgres}
+    hmac-secret: ${RATE_LIMIT_HMAC_SECRET:}
+    # Disabled in serverless cloud mode so scheduled sweeps never block DB auto-suspend.
+    cleanup-enabled: ${RATE_LIMIT_CLEANUP_ENABLED:false}
   cleanup:
     enabled: ${CLEANUP_WORKER_ENABLED:false}
   multipart:

@@ -5,7 +5,8 @@ import com.objectstorage.activity.ActivityService;
 import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.common.validation.FilenameSanitizer;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.IpAddressMasker;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.sharing.ShareService.PublicDownloadTarget;
 import com.objectstorage.storage.ObjectStoragePort;
 import com.objectstorage.storage.ObjectStreamHandle;
@@ -46,7 +47,8 @@ class PublicShareController {
 
     private final ShareService shareService;
     private final ActivityService activityService;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
+    private final IpAddressMasker ipAddressMasker;
     private final ObjectProvider<ObjectStoragePort> storagePortProvider;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
     private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
@@ -54,7 +56,8 @@ class PublicShareController {
 
     PublicShareController(ShareService shareService,
                           ActivityService activityService,
-                          InMemoryRateLimiter rateLimiter,
+                          RateLimiter rateLimiter,
+                          IpAddressMasker ipAddressMasker,
                           ObjectProvider<ObjectStoragePort> storagePortProvider,
                           ObjectProvider<StorageProperties> storagePropertiesProvider,
                           ObjectProvider<StorageUrlSigner> urlSignerProvider,
@@ -62,6 +65,7 @@ class PublicShareController {
         this.shareService = Objects.requireNonNull(shareService);
         this.activityService = Objects.requireNonNull(activityService);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
+        this.ipAddressMasker = Objects.requireNonNull(ipAddressMasker);
         this.storagePortProvider = Objects.requireNonNull(storagePortProvider);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
         this.urlSignerProvider = Objects.requireNonNull(urlSignerProvider);
@@ -72,8 +76,8 @@ class PublicShareController {
     ResponseEntity<StreamingResponseBody> downloadShared(
             @PathVariable("token") String token,
             HttpServletRequest request) {
-        String rateKey = "share:public:ip:" + request.getRemoteAddr();
-        var decision = rateLimiter.tryConsume(rateKey, MAX_DOWNLOADS_PER_MIN, RATE_WINDOW);
+        String rateKey = "share:public:ip:" + ipAddressMasker.resolveEffectiveIp(request);
+        var decision = rateLimiter.tryConsumeTokenBucket(rateKey, MAX_DOWNLOADS_PER_MIN, RATE_WINDOW);
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
         }

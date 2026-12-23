@@ -2,7 +2,7 @@ package com.objectstorage.upload;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
 import com.objectstorage.file.ObjectCleanupWorker;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -151,7 +151,7 @@ class PresignedTransferIntegrationTest {
     private ObjectCleanupWorker cleanupWorker;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @BeforeEach
     void clearRateLimits() {
@@ -197,7 +197,7 @@ class PresignedTransferIntegrationTest {
                 HttpRequest.newBuilder(URI.create(tampered)).GET().build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());
 
-        // Analytics records DOWNLOAD_URL_ISSUED separately — NOT DOWNLOAD_STREAM_COMPLETED!
+        // Analytics records DOWNLOAD_URL_ISSUED separately â€” NOT DOWNLOAD_STREAM_COMPLETED!
         assertEquals(1L, countEvents(owner.userId(), "DOWNLOAD_URL_ISSUED"));
         assertEquals(0L, countEvents(owner.userId(), "DOWNLOAD_STREAM_COMPLETED"));
         // Verify activity_events contains zero signed URL text.

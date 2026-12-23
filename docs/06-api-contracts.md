@@ -464,3 +464,23 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `POST` | `/api/v1/auth/sessions/revoke-all` | Session *(CSRF)* | Requires current password (+ OTP/recovery code if MFA enabled). Revokes all sessions everywhere including current, clears cookie & pending MFA challenges; sends async email alert. |
 
 - **Phase 08 error codes (RFC 9457):** `SESSION_NOT_FOUND` (`404`), `SESSION_REVOKED` (`401`), `USE_NORMAL_LOGOUT` (`409`).
+
+### Distributed Rate Limiting Policy Matrix (Phase 09)
+| Endpoint / Operation | Algorithm | Key Dimension | Limit & Window |
+| --- | --- | --- | --- |
+| `POST /api/v1/auth/register` | Strict window | Trusted client IP (HMAC) | `10 / 15 min` |
+| `POST /api/v1/auth/login` | Atomic permit window | Trusted IP + Email (HMAC) | `5 failures / 15 min` each (+ `10 / 15m` MFA challenge/user) |
+| `POST /api/v1/auth/email-verification/confirm` | Strict window | Trusted IP (HMAC) | `30 / 15 min` |
+| `POST /api/v1/auth/email-verification/resend` | Strict window | Trusted IP (HMAC) + DB cooldown | `20 / 1 hr` (+ `60s` / `5/hr` account) |
+| `POST /api/v1/auth/password-reset/request` | Strict window | Trusted IP (HMAC) + DB cooldown | `20 / 1 hr` (+ `60s` / `5/hr` account) |
+| `POST /api/v1/auth/password-reset/confirm` | Strict window | Trusted IP (HMAC) | `30 / 15 min` |
+| `POST /api/v1/auth/mfa/*` | Strict window | User / Trusted IP (HMAC) | Enroll/confirm `10/15m`, regen/disable `5/15m`, verify `20/15m/IP` |
+| `DELETE/POST /api/v1/auth/sessions/*` | Strict window | User (HMAC) | Single `30/15m`, bulk `10/15m` |
+| `GET /api/v1/public/shares/{token}` | Token bucket | Trusted IP (HMAC) | `30 / 1 min` burst+refill |
+| `POST /api/v1/shares` | Token bucket | User (HMAC) | `10 / 1 min` burst+refill |
+| `POST /api/v1/files`, `/versions`, `/uploads/multipart` | Token bucket | User (HMAC) | `20 / 1 min` init burst+refill |
+| `POST /uploads/multipart/{id}/parts/{n}/presign` | Token bucket | User (HMAC) | `240 / 1 min` burst+refill |
+| `POST /uploads/multipart/{id}/verify` | Token bucket | User (HMAC) | `60 / 1 min` burst+refill |
+| `/api/v1/admin/**` mutations | Token bucket | Admin actor (HMAC) | `60 / 1 min` burst+refill |
+
+- **Responses:** `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`, accurate `Retry-After` seconds); `503 Service Unavailable` (`RATE_LIMITER_UNAVAILABLE`, fail-closed on PostgreSQL outage, `Retry-After: 5`).

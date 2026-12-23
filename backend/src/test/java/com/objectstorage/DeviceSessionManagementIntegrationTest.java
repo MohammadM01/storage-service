@@ -2,7 +2,7 @@ package com.objectstorage;
 
 import com.eatthepath.otp.TimeBasedOneTimePasswordGenerator;
 import com.objectstorage.admin.AdminUserManagementService;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.identity.MfaNotificationSender;
 import com.objectstorage.identity.PasswordHasher;
 import com.objectstorage.identity.PasswordResetEmailSender;
@@ -184,7 +184,7 @@ class DeviceSessionManagementIntegrationTest {
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired PasswordHasher passwordHasher;
-    @Autowired InMemoryRateLimiter rateLimiter;
+    @Autowired RateLimiter rateLimiter;
     @Autowired ObjectMapper objectMapper;
     @Autowired MutableClock clock;
     @Autowired CapturingSessionNotices notices;
@@ -339,7 +339,7 @@ class DeviceSessionManagementIntegrationTest {
                 "{\"otpCode\":\"" + enrollOtp + "\"}", csrf, DESKTOP_UA, null).statusCode());
         assertEquals(204, postJson(c, "/api/v1/auth/logout", "{}", csrf, DESKTOP_UA, null).statusCode());
 
-        // Step 1 password login creates MFA challenge — MUST NOT appear in user_sessions!
+        // Step 1 password login creates MFA challenge â€” MUST NOT appear in user_sessions!
         HttpClient mfaClient = newCookieClient();
         String mCsrf = fetchCsrf(mfaClient);
         String challengeId = objectMapper.readTree(
@@ -349,7 +349,7 @@ class DeviceSessionManagementIntegrationTest {
                 "SELECT COUNT(*) FROM user_sessions WHERE user_id = ? AND revoked_at IS NULL",
                 Integer.class, userId));
 
-        // Step 2 completes MFA with rotation — creates EXACTLY 1 session with authMethod=MFA_TOTP!
+        // Step 2 completes MFA with rotation â€” creates EXACTLY 1 session with authMethod=MFA_TOTP!
         clock.advance(Duration.ofSeconds(35));
         String otp1 = totpAt(secret, clock.instant());
         assertEquals(200, postJson(mfaClient, "/api/v1/auth/mfa/verify",

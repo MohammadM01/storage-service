@@ -1,6 +1,7 @@
 package com.objectstorage.identity;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -22,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * multiple backend replicas). Uses {@link Clock} for deterministic testing without sleeps.
  */
 @Component
-public class InMemoryRateLimiter {
+@ConditionalOnProperty(name = "app.rate-limit.store", havingValue = "memory")
+public class InMemoryRateLimiter implements RateLimiter {
 
     static final int DEFAULT_MAX_ENTRIES = 10_000;
 
@@ -217,50 +219,5 @@ public class InMemoryRateLimiter {
     }
 
     private record WindowState(int failures, int inFlight, Instant expiresAt) {
-    }
-
-    public record RateLimitDecision(boolean allowed, long retryAfterSeconds) {
-    }
-
-    public static final class Permit {
-        private final String key;
-        private final Duration window;
-        private final Instant generationExpiry;
-        private final boolean allowed;
-        private final long retryAfterSeconds;
-        private final java.util.concurrent.atomic.AtomicBoolean completed =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
-
-        Permit(String key, Duration window, Instant generationExpiry, boolean allowed, long retryAfterSeconds) {
-            this.key = key;
-            this.window = window;
-            this.generationExpiry = generationExpiry;
-            this.allowed = allowed;
-            this.retryAfterSeconds = retryAfterSeconds;
-        }
-
-        public String key() {
-            return key;
-        }
-
-        Duration window() {
-            return window;
-        }
-
-        Instant generationExpiry() {
-            return generationExpiry;
-        }
-
-        public boolean allowed() {
-            return allowed;
-        }
-
-        public long retryAfterSeconds() {
-            return retryAfterSeconds;
-        }
-
-        boolean markCompleted() {
-            return completed.compareAndSet(false, true);
-        }
     }
 }

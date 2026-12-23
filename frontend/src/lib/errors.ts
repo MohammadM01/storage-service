@@ -116,6 +116,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   SIZE_MISMATCH: "The uploaded file size did not match the expected size.",
   CHECKSUM_MISMATCH: "File integrity verification failed. Please retry the upload.",
   RATE_LIMIT_EXCEEDED: "Too many requests. Please wait a moment before trying again.",
+  RATE_LIMITER_UNAVAILABLE: "Request throttling is temporarily unavailable. Please retry in a moment.",
   MFA_ALREADY_ENABLED: "Two-factor authentication is already enabled on this account.",
   MFA_NOT_ENABLED: "Two-factor authentication is not currently enabled.",
   MFA_NO_PENDING_ENROLLMENT: "Start two-factor setup first before verifying a code.",

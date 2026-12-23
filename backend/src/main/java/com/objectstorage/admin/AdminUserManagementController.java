@@ -4,7 +4,9 @@ import com.objectstorage.admin.AdminAnalyticsDtos.AdminAuditLogPageDto;
 import com.objectstorage.admin.AdminUserManagementService.BulkApproveResult;
 import com.objectstorage.admin.AdminUserManagementService.PendingCountDto;
 import com.objectstorage.admin.AdminUserManagementService.UserActionResult;
+import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthenticatedUser;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.quota.QuotaService.QuotaUpdateResult;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -38,10 +41,23 @@ import java.util.UUID;
 @PreAuthorize("hasRole('ADMIN')")
 class AdminUserManagementController {
 
-    private final AdminUserManagementService service;
+    private static final int MAX_MUTATIONS_PER_MIN = 60;
+    private static final Duration MUTATION_WINDOW = Duration.ofMinutes(1);
 
-    AdminUserManagementController(AdminUserManagementService service) {
+    private final AdminUserManagementService service;
+    private final RateLimiter rateLimiter;
+
+    AdminUserManagementController(AdminUserManagementService service, RateLimiter rateLimiter) {
         this.service = Objects.requireNonNull(service);
+        this.rateLimiter = Objects.requireNonNull(rateLimiter);
+    }
+
+    private void enforceMutationLimit(AuthenticatedUser actor) {
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "admin:mutation:user:" + actor.userId(), MAX_MUTATIONS_PER_MIN, MUTATION_WINDOW);
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
     }
 
     record ReasonRequest(
@@ -82,6 +98,7 @@ class AdminUserManagementController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
             @Valid @RequestBody(required = false) ReasonRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(service.approveUser(actor.userId(), userId, body != null ? body.reason() : null));
     }
 
@@ -90,6 +107,7 @@ class AdminUserManagementController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
             @Valid @RequestBody(required = false) ReasonRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(service.rejectUser(actor.userId(), userId, body != null ? body.reason() : null));
     }
 
@@ -98,6 +116,7 @@ class AdminUserManagementController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
             @Valid @RequestBody(required = false) ReasonRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(service.suspendUser(actor.userId(), userId, body != null ? body.reason() : null));
     }
 
@@ -106,6 +125,7 @@ class AdminUserManagementController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
             @Valid @RequestBody(required = false) ReasonRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(service.reactivateUser(actor.userId(), userId, body != null ? body.reason() : null));
     }
 
@@ -114,6 +134,7 @@ class AdminUserManagementController {
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
             @Valid @RequestBody UpdateQuotaRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(
                 service.updateUserQuota(actor.userId(), userId, body.maxQuotaBytes(), body.reason()));
     }
@@ -122,6 +143,7 @@ class AdminUserManagementController {
     ResponseEntity<BulkApproveResult> bulkApprove(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @Valid @RequestBody BulkApproveRequest body) {
+        enforceMutationLimit(actor);
         return ResponseEntity.ok(service.bulkApproveUsers(actor.userId(), body.userIds(), body.reason()));
     }
 

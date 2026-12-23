@@ -38,7 +38,7 @@ class UserSessionController {
 
     private final UserSessionService sessionService;
     private final IpAddressMasker ipAddressMasker;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final String sessionCookieName;
     private final boolean sessionCookieSecure;
     private final String sessionCookiePath;
@@ -46,7 +46,7 @@ class UserSessionController {
 
     UserSessionController(UserSessionService sessionService,
                           IpAddressMasker ipAddressMasker,
-                          InMemoryRateLimiter rateLimiter,
+                          RateLimiter rateLimiter,
                           @Value("${server.servlet.session.cookie.name:SESSION}") String sessionCookieName,
                           @Value("${server.servlet.session.cookie.secure:true}") boolean sessionCookieSecure,
                           @Value("${server.servlet.session.cookie.path:/}") String sessionCookiePath,
@@ -154,7 +154,7 @@ class UserSessionController {
     }
 
     private void enforceRate(String key, int max, Duration window) {
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(key, max, window);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(key, max, window);
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
         }

@@ -1,7 +1,7 @@
 package com.objectstorage;
 
 import com.objectstorage.identity.EmailVerificationEmailSender;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.identity.PasswordHasher;
 import com.objectstorage.identity.PasswordResetEmailSender;
 import com.objectstorage.identity.PasswordResetService;
@@ -169,7 +169,7 @@ class PasswordResetIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private PasswordHasher passwordHasher;

@@ -18,7 +18,7 @@ import java.util.Objects;
  * - Masks IPv4 addresses to {@code /24} and IPv6 addresses to {@code /48} to minimize stored PII.
  */
 @Component
-class IpAddressMasker {
+public class IpAddressMasker {
 
     private final List<CidrBlock> trustedProxyBlocks;
 
@@ -34,7 +34,7 @@ class IpAddressMasker {
         return mask(resolveEffectiveIp(request));
     }
 
-    String resolveEffectiveIp(HttpServletRequest request) {
+    public String resolveEffectiveIp(HttpServletRequest request) {
         String remoteAddr = safeTrim(request.getRemoteAddr());
         if (remoteAddr.isEmpty()) {
             return "unknown";

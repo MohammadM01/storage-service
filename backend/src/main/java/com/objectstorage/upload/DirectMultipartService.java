@@ -5,7 +5,7 @@ import com.objectstorage.activity.ActivityService;
 import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthService;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.storage.MultipartStoragePort;
 import com.objectstorage.storage.MultipartStoragePort.MultipartPartInfo;
 import com.objectstorage.storage.StorageOutcome;
@@ -53,7 +53,7 @@ public class DirectMultipartService {
     private final JdbcTemplate jdbcTemplate;
     private final AuthService authService;
     private final ActivityService activityService;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
     private final MultipartUploadProperties multipartProps;
     private final ObjectProvider<StorageProperties> storagePropsProvider;
     private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
@@ -64,7 +64,7 @@ public class DirectMultipartService {
     DirectMultipartService(JdbcTemplate jdbcTemplate,
                            AuthService authService,
                            ActivityService activityService,
-                           InMemoryRateLimiter rateLimiter,
+                           RateLimiter rateLimiter,
                            MultipartUploadProperties multipartProps,
                            ObjectProvider<StorageProperties> storagePropsProvider,
                            ObjectProvider<StorageUrlSigner> urlSignerProvider,
@@ -152,7 +152,7 @@ public class DirectMultipartService {
         }
 
         // Enforce 240/min/user part-signing rate limit.
-        var limit = rateLimiter.tryConsume("mp:presign:user:" + ownerUserId, MAX_PART_PRESIGN_PER_MIN, PRESIGN_RATE_WINDOW);
+        var limit = rateLimiter.tryConsumeTokenBucket("mp:presign:user:" + ownerUserId, MAX_PART_PRESIGN_PER_MIN, PRESIGN_RATE_WINDOW);
         if (!limit.allowed()) {
             throw new RateLimitExceededException(limit.retryAfterSeconds());
         }

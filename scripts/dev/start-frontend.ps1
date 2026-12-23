@@ -28,7 +28,7 @@ if ($listener) {
 
 $InstallStep = ""
 if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
-    $InstallStep = "Write-Host '[OBSTRIX] node_modules missing — running npm ci...' -ForegroundColor Yellow; npm ci; if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }"
+    $InstallStep = "Write-Host '[OBSTRIX] node_modules missing - running npm ci...' -ForegroundColor Yellow; npm ci; if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }"
 }
 
 $RunnerScript = @"

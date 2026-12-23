@@ -2,7 +2,7 @@ package com.objectstorage.upload;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
 import com.objectstorage.file.ObjectCleanupWorker;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -138,7 +138,7 @@ class MultipartUploadIntegrationTest {
     private ObjectCleanupWorker cleanupWorker;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @BeforeEach
     void resetRateLimiter() {

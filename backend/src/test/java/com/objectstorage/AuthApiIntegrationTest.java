@@ -1,7 +1,7 @@
 package com.objectstorage;
 
 import com.objectstorage.common.web.CorrelationIdFilter;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,7 +57,7 @@ class AuthApiIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @Autowired
     private DataSource dataSource;

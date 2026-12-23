@@ -1,7 +1,7 @@
 package com.objectstorage.file;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -107,7 +107,7 @@ class FileManagementE2EIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @BeforeEach
     void clearLimits() {

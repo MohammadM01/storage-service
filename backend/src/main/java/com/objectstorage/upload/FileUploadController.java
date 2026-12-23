@@ -1,8 +1,10 @@
 package com.objectstorage.upload;
 
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.file.FileLifecycleService.FileUploadResponse;
 import com.objectstorage.identity.AuthenticatedUser;
+import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.storage.StorageProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -30,12 +33,18 @@ import java.util.UUID;
 @RequestMapping("/api/v1/files")
 class FileUploadController {
 
+    private static final int MAX_UPLOAD_INITS_PER_MIN = 20;
+    private static final Duration UPLOAD_INIT_WINDOW = Duration.ofMinutes(1);
+
     private final SimpleUploadService simpleUploadService;
+    private final RateLimiter rateLimiter;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
 
     FileUploadController(SimpleUploadService simpleUploadService,
+                         RateLimiter rateLimiter,
                          ObjectProvider<StorageProperties> storagePropertiesProvider) {
         this.simpleUploadService = Objects.requireNonNull(simpleUploadService);
+        this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
     }
 
@@ -63,6 +72,11 @@ class FileUploadController {
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
         rejectIfDirectOnlyMode();
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "upload:simple:user:" + principal.userId(), MAX_UPLOAD_INITS_PER_MIN, UPLOAD_INIT_WINDOW);
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
 
         long contentLength = request.getContentLengthLong();
         String declaredType = (declaredContentTypeHeader != null && !declaredContentTypeHeader.isBlank())
@@ -111,6 +125,11 @@ class FileUploadController {
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
         rejectIfDirectOnlyMode();
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "upload:simple:user:" + principal.userId(), MAX_UPLOAD_INITS_PER_MIN, UPLOAD_INIT_WINDOW);
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
 
         long contentLength = request.getContentLengthLong();
         String declaredType = (declaredContentTypeHeader != null && !declaredContentTypeHeader.isBlank())

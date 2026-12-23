@@ -4,7 +4,8 @@ import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthService;
 import com.objectstorage.identity.EmailVerificationProperties;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.IpAddressMasker;
+import com.objectstorage.identity.RateLimiter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -47,20 +48,22 @@ class RegistrationController {
             "If this email address is eligible for registration, we have sent a link to verify your email and set your password.";
 
     private final RegistrationService registrationService;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
+    private final IpAddressMasker ipAddressMasker;
     private final AuthService authService;
     private final boolean registrationEnabled;
     private final boolean approvalRequired;
     private final boolean emailVerificationRequired;
     private final long maxPendingAccounts;
 
-    RegistrationController(RegistrationService registrationService, InMemoryRateLimiter rateLimiter) {
-        this(registrationService, rateLimiter, null, null, true, false, DEFAULT_MAX_PENDING_ACCOUNTS);
+    RegistrationController(RegistrationService registrationService, RateLimiter rateLimiter) {
+        this(registrationService, rateLimiter, null, null, null, true, false, DEFAULT_MAX_PENDING_ACCOUNTS);
     }
 
     @Autowired
     RegistrationController(RegistrationService registrationService,
-                           InMemoryRateLimiter rateLimiter,
+                           RateLimiter rateLimiter,
+                           IpAddressMasker ipAddressMasker,
                            AuthService authService,
                            EmailVerificationProperties emailVerificationProperties,
                            @Value("${app.registration.enabled:true}") boolean registrationEnabled,
@@ -69,6 +72,7 @@ class RegistrationController {
         this.registrationService = Objects.requireNonNull(
                 registrationService, "registrationService must not be null");
         this.rateLimiter = Objects.requireNonNull(rateLimiter, "rateLimiter must not be null");
+        this.ipAddressMasker = ipAddressMasker;
         this.authService = authService;
         this.registrationEnabled = registrationEnabled;
         this.approvalRequired = approvalRequired;
@@ -126,8 +130,11 @@ class RegistrationController {
                     "Public registration is disabled in this environment.",
                     "REGISTRATION_DISABLED");
         }
-        String rateKey = "register:ip:" + httpRequest.getRemoteAddr();
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
+        String clientIp = ipAddressMasker != null
+                ? ipAddressMasker.resolveEffectiveIp(httpRequest)
+                : httpRequest.getRemoteAddr();
+        String rateKey = "register:ip:" + clientIp;
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
                 rateKey, REGISTER_MAX_ATTEMPTS_PER_WINDOW, REGISTER_WINDOW);
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());

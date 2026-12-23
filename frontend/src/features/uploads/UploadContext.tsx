@@ -603,8 +603,16 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                   continue;
                 }
                 if (apiErr.isRetryable && attempt <= MAX_AUTO_RETRIES) {
+                  // Respect server Retry-After on 429; avoid retry storms when wait > 60s.
+                  if (apiErr.status === 429 && apiErr.retryAfterSeconds && apiErr.retryAfterSeconds > 60) {
+                    throw apiErr;
+                  }
                   emitProgress("reconnecting");
-                  await sleep(backoffDelayMs(attempt), signal);
+                  const waitMs =
+                    apiErr.status === 429 && apiErr.retryAfterSeconds
+                      ? Math.max(1_000, apiErr.retryAfterSeconds * 1_000)
+                      : backoffDelayMs(attempt);
+                  await sleep(waitMs, signal);
                   continue;
                 }
                 fatalError = err;

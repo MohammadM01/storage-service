@@ -1,7 +1,7 @@
 package com.objectstorage.cloud;
 
 import com.objectstorage.PostgresTestcontainerConfiguration;
-import com.objectstorage.identity.InMemoryRateLimiter;
+import com.objectstorage.identity.RateLimiter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -133,7 +133,7 @@ class CloudCompatibilityIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
-    private InMemoryRateLimiter rateLimiter;
+    private RateLimiter rateLimiter;
 
     @BeforeEach
     void clearRateLimits() {
@@ -288,7 +288,7 @@ class CloudCompatibilityIntegrationTest {
         // Stranger cannot trigger verification or leak existence.
         assertEquals(404, postEmpty(stranger, "/api/v1/uploads/multipart/" + uploadId + "/verify").statusCode());
 
-        // Simulate interrupted worker leaving an expired CLAIMED lease — POST .../verify must recover it.
+        // Simulate interrupted worker leaving an expired CLAIMED lease â€” POST .../verify must recover it.
         jdbcTemplate.update(
                 "UPDATE background_jobs SET job_state = 'CLAIMED', created_at = ?, lease_expires_at = ?, attempts = 1, fencing_token = 1 WHERE target_id = ?",
                 Timestamp.from(Instant.now().minusSeconds(600)),

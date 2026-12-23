@@ -27,14 +27,17 @@ class PasswordResetController {
 
     private final PasswordResetService resetService;
     private final PasswordResetProperties properties;
-    private final InMemoryRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
+    private final IpAddressMasker ipAddressMasker;
 
     PasswordResetController(PasswordResetService resetService,
                             PasswordResetProperties properties,
-                            InMemoryRateLimiter rateLimiter) {
+                            RateLimiter rateLimiter,
+                            IpAddressMasker ipAddressMasker) {
         this.resetService = Objects.requireNonNull(resetService);
         this.properties = Objects.requireNonNull(properties);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
+        this.ipAddressMasker = Objects.requireNonNull(ipAddressMasker);
     }
 
     record ResetRequestDto(
@@ -79,8 +82,8 @@ class PasswordResetController {
     @PostMapping("/request")
     ResponseEntity<ResetRequestResponse> request(@Valid @RequestBody ResetRequestDto body,
                                                  HttpServletRequest httpRequest) {
-        String ipKey = "pwd-reset:request:ip:" + httpRequest.getRemoteAddr();
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
+        String ipKey = "pwd-reset:request:ip:" + ipAddressMasker.resolveEffectiveIp(httpRequest);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
                 ipKey, properties.getRequestIpMaxPerHour(), Duration.ofHours(1));
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
@@ -93,8 +96,8 @@ class PasswordResetController {
     @PostMapping("/confirm")
     ResponseEntity<ResetConfirmResponse> confirm(@Valid @RequestBody ResetConfirmDto body,
                                                  HttpServletRequest httpRequest) {
-        String ipKey = "pwd-reset:confirm:ip:" + httpRequest.getRemoteAddr();
-        InMemoryRateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
+        String ipKey = "pwd-reset:confirm:ip:" + ipAddressMasker.resolveEffectiveIp(httpRequest);
+        RateLimiter.RateLimitDecision decision = rateLimiter.tryConsume(
                 ipKey, properties.getConfirmIpMaxPer15m(), Duration.ofMinutes(15));
         if (!decision.allowed()) {
             throw new RateLimitExceededException(decision.retryAfterSeconds());
