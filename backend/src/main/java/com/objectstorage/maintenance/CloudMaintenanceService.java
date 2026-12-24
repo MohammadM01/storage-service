@@ -2,6 +2,7 @@ package com.objectstorage.maintenance;
 
 import com.objectstorage.file.ObjectCleanupWorker;
 import com.objectstorage.file.ObjectCleanupWorker.CleanupRunSummary;
+import com.objectstorage.identity.AccountDeletionService;
 import com.objectstorage.identity.EmailVerificationService;
 import com.objectstorage.identity.MfaService;
 import com.objectstorage.identity.PasswordResetService;
@@ -33,6 +34,7 @@ public class CloudMaintenanceService {
     private final ObjectCleanupWorker cleanupWorker;
     private final EmailVerificationService emailVerificationService;
     private final PasswordResetService passwordResetService;
+    private final AccountDeletionService accountDeletionService;
     private final MfaService mfaService;
     private final UserSessionService userSessionService;
     private final ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider;
@@ -45,6 +47,7 @@ public class CloudMaintenanceService {
                             ObjectCleanupWorker cleanupWorker,
                             EmailVerificationService emailVerificationService,
                             PasswordResetService passwordResetService,
+                            AccountDeletionService accountDeletionService,
                             MfaService mfaService,
                             UserSessionService userSessionService,
                             ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider,
@@ -56,6 +59,7 @@ public class CloudMaintenanceService {
         this.cleanupWorker = Objects.requireNonNull(cleanupWorker);
         this.emailVerificationService = Objects.requireNonNull(emailVerificationService);
         this.passwordResetService = Objects.requireNonNull(passwordResetService);
+        this.accountDeletionService = Objects.requireNonNull(accountDeletionService);
         this.mfaService = Objects.requireNonNull(mfaService);
         this.userSessionService = Objects.requireNonNull(userSessionService);
         this.postgresRateLimiterProvider = Objects.requireNonNull(postgresRateLimiterProvider);
@@ -78,7 +82,8 @@ public class CloudMaintenanceService {
             int expiredLoginHistoryDeleted,
             int expiredRateLimitRecordsDeleted,
             int securityEmailsSent,
-            int expiredSecurityRecordsDeleted
+            int expiredSecurityRecordsDeleted,
+            int accountsPurged
     ) {
     }
 
@@ -88,6 +93,7 @@ public class CloudMaintenanceService {
         ExpirySweepSummary expiry = expiryWorker.runExpirySweep();
         int trashTransitioned = cleanupWorker.sweepExpiredTrash();
         CleanupRunSummary cleanup = cleanupWorker.runCleanupBatch();
+        var purgeSummary = accountDeletionService.sweepAndPurgeDueAccounts();
         int sessionsDeleted = jdbcTemplate.update(
                 "DELETE FROM SPRING_SESSION WHERE EXPIRY_TIME < ?",
                 now.toEpochMilli());
@@ -108,6 +114,7 @@ public class CloudMaintenanceService {
                 sessionsDeleted, verificationTokensDeleted, passwordResetTokensDeleted,
                 mfaRecordsDeleted, sessionCleanup.deletedUserSessions(), sessionCleanup.deletedLoginHistory(),
                 rateLimitDeleted, outboxSummary.sent(),
-                secCleanup.deletedEvents() + secCleanup.deletedNotifications() + secCleanup.deletedOutbox());
+                secCleanup.deletedEvents() + secCleanup.deletedNotifications() + secCleanup.deletedOutbox(),
+                purgeSummary.accountsPurged());
     }
 }

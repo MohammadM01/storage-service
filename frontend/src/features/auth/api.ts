@@ -80,6 +80,38 @@ export async function confirmPasswordReset(
   return res.data;
 }
 
+export async function requestAccountDeletion(input: {
+  password: string;
+  otpCode?: string;
+  recoveryCode?: string;
+  confirmation: string;
+}): Promise<{
+  deletionScheduled: boolean;
+  disabledAt: string;
+  purgeAfter: string;
+  sessionsRevoked: number;
+  sharesRevoked: number;
+  uploadsCancelled: number;
+}> {
+  const res = await apiClient.post("/api/v1/account/delete", input);
+  return res.data;
+}
+
+export async function requestAccountRecovery(email: string): Promise<{ message: string }> {
+  const res = await apiClient.post("/api/v1/auth/account-recovery/request", { email });
+  return res.data;
+}
+
+export async function confirmAccountRecovery(input: {
+  token: string;
+  password: string;
+  otpCode?: string;
+  recoveryCode?: string;
+}): Promise<{ recovered: boolean; message: string }> {
+  const res = await apiClient.post("/api/v1/auth/account-recovery/confirm", input);
+  return res.data;
+}
+
 export async function verifyMfaChallenge(input: {
   challengeId: string;
   otpCode?: string;

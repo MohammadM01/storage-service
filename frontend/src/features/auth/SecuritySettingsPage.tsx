@@ -27,6 +27,7 @@ import {
   regenerateMfaRecoveryCodes,
   startMfaEnrollment,
 } from "./api";
+import { AccountDangerZone } from "./AccountDangerZone";
 import { DevicesSessionsSection } from "./DevicesSessionsSection";
 import type { MfaEnrollmentStart } from "./types";
 
@@ -567,6 +568,7 @@ export function SecuritySettingsPage() {
       </section>
 
       <DevicesSessionsSection mfaEnabled={status.enabled} />
+      <AccountDangerZone mfaEnabled={status.enabled} />
     </div>
   );
 }

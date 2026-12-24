@@ -143,6 +143,8 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/email-verification/resend").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/password-reset/request").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/password-reset/confirm").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/account-recovery/request").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/account-recovery/confirm").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/mfa/verify").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/shares/*").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")

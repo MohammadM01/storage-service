@@ -112,11 +112,13 @@ public class ObjectCleanupWorker {
     public int sweepExpiredTrash() {
         Instant now = nowMicros();
         List<Object[]> expired = jdbcTemplate.query("""
-                SELECT file_id, owner_user_id
-                FROM files
-                WHERE file_state = 'SOFT_DELETED'
-                  AND purge_after <= ?
-                ORDER BY purge_after ASC, file_id ASC
+                SELECT f.file_id, f.owner_user_id
+                FROM files f
+                JOIN users u ON u.user_id = f.owner_user_id
+                WHERE f.file_state = 'SOFT_DELETED'
+                  AND f.purge_after <= ?
+                  AND u.account_status = 'ACTIVE'
+                ORDER BY f.purge_after ASC, f.file_id ASC
                 LIMIT 20
                 """,
                 (rs, rowNum) -> new Object[]{

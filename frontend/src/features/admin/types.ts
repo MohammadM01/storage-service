@@ -167,7 +167,10 @@ export type ApprovalStatusFilter =
   | "PENDING_APPROVAL"
   | "APPROVED"
   | "REJECTED"
-  | "SUSPENDED";
+  | "SUSPENDED"
+  | "PENDING_DELETION"
+  | "PURGING"
+  | "PURGED";
 
 export interface AdminUserRow {
   userId: string;
@@ -179,6 +182,12 @@ export interface AdminUserRow {
   emailVerifiedAt: string | null;
   role: string;
   createdAt: string;
+  disabledAt?: string | null;
+  purgeAfter?: string | null;
+  purgeStartedAt?: string | null;
+  purgeCompletedAt?: string | null;
+  purgeAttempts?: number;
+  purgeLastError?: string | null;
   activeFileCount: number;
   usedBytes: number;
   reservedBytes: number;

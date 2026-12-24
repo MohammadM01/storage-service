@@ -319,6 +319,12 @@ export function LoginPage() {
           Resend verification link
         </Link>
       </p>
+      <p className="mt-1.5 text-center text-xs text-muted-foreground">
+        Deleted your account recently?{" "}
+        <Link to="/recover-account" className="font-medium text-primary hover:underline">
+          Recover Account
+        </Link>
+      </p>
     </AuthLayout>
   );
 }

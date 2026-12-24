@@ -119,8 +119,15 @@ public class AdminAnalyticsService {
             countParams.add(pattern);
         }
         if (normalizedStatus != null) {
-            predicates.add("u.approval_status = ?");
-            countParams.add(normalizedStatus);
+            if ("PENDING_DELETION".equals(normalizedStatus)) {
+                predicates.add("u.account_status = 'DISABLED'");
+            } else if ("PURGING".equals(normalizedStatus) || "PURGED".equals(normalizedStatus)) {
+                predicates.add("u.account_status = ?");
+                countParams.add(normalizedStatus);
+            } else {
+                predicates.add("u.approval_status = ?");
+                countParams.add(normalizedStatus);
+            }
         }
         String whereClause = predicates.isEmpty() ? "" : "WHERE " + String.join(" AND ", predicates) + " ";
 
@@ -148,6 +155,12 @@ public class AdminAnalyticsService {
                     u.email_verified_at,
                     u.role,
                     u.created_at,
+                    u.disabled_at,
+                    u.purge_after,
+                    u.purge_started_at,
+                    u.purge_completed_at,
+                    u.purge_attempts,
+                    u.purge_last_error,
                     COALESCE(fc.active_file_count, 0) AS active_file_count,
                     COALESCE(sq.active_bytes + sq.historical_bytes + sq.recycle_bin_bytes + sq.pending_cleanup_bytes, 0) AS used_bytes,
                     COALESCE(sq.reserved_bytes, 0) AS reserved_bytes,
@@ -181,6 +194,10 @@ public class AdminAnalyticsService {
                     long available = Math.max(0L, maxQuota - used - reserved);
                     Timestamp approvalTs = rs.getTimestamp("approval_updated_at");
                     Timestamp verifiedTs = rs.getTimestamp("email_verified_at");
+                    Timestamp disabledTs = rs.getTimestamp("disabled_at");
+                    Timestamp purgeAfterTs = rs.getTimestamp("purge_after");
+                    Timestamp purgeStartedTs = rs.getTimestamp("purge_started_at");
+                    Timestamp purgeCompletedTs = rs.getTimestamp("purge_completed_at");
                     return new AdminUserRowDto(
                             rs.getObject("user_id", UUID.class),
                             rs.getString("email"),
@@ -191,6 +208,12 @@ public class AdminAnalyticsService {
                             verifiedTs != null ? verifiedTs.toInstant() : null,
                             rs.getString("role"),
                             rs.getTimestamp("created_at").toInstant(),
+                            disabledTs != null ? disabledTs.toInstant() : null,
+                            purgeAfterTs != null ? purgeAfterTs.toInstant() : null,
+                            purgeStartedTs != null ? purgeStartedTs.toInstant() : null,
+                            purgeCompletedTs != null ? purgeCompletedTs.toInstant() : null,
+                            rs.getInt("purge_attempts"),
+                            rs.getString("purge_last_error"),
                             rs.getLong("active_file_count"),
                             used,
                             reserved,
@@ -702,9 +725,9 @@ public class AdminAnalyticsService {
         String upper = raw.trim().toUpperCase(Locale.ROOT);
         return switch (upper) {
             case "ALL" -> null;
-            case "PENDING_APPROVAL", "APPROVED", "REJECTED", "SUSPENDED" -> upper;
+            case "PENDING_APPROVAL", "APPROVED", "REJECTED", "SUSPENDED", "PENDING_DELETION", "PURGING", "PURGED" -> upper;
             default -> throw invalidParam(
-                    "Unsupported status filter. Use ALL, PENDING_APPROVAL, APPROVED, REJECTED, or SUSPENDED.");
+                    "Unsupported status filter. Use ALL, PENDING_APPROVAL, APPROVED, REJECTED, SUSPENDED, PENDING_DELETION, PURGING, or PURGED.");
         };
     }
 

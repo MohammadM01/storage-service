@@ -213,7 +213,6 @@ class UserEntity implements Persistable<UUID> {
             throw new IllegalStateException("Account recovery window has expired");
         }
         this.accountStatus = AccountStatus.ACTIVE;
-        this.role = UserRole.USER;
         this.disabledAt = null;
         this.purgeAfter = null;
         this.updatedAt = ts;

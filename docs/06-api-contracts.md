@@ -496,3 +496,13 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `GET` | `/api/v1/admin/security/summary` | `ADMIN` | Last 24h KPIs + real 7d & 30d daily trend series. |
 | `GET` | `/api/v1/admin/security/events` | `ADMIN` | Filterable paginated security events & incidents. |
 | `PATCH` | `/api/v1/admin/security/events/{id}` | `ADMIN` *(CSRF)* | Update incident status (`OPEN`/`INVESTIGATING`/`RESOLVED`/`FALSE_POSITIVE`) + sanitized notes, logged to `admin_audit_logs`. |
+
+### Account Deletion & 7-Day Recovery (`AccountDeletionController` - `3`, Phase 11)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/account/delete` | Session *(CSRF)* | Requires current password, TOTP/recovery code (when MFA enabled), and literal `"DELETE"`. Protects last active approved admin (`409 LAST_ADMIN_PROTECTED`). Immediately revokes sessions, MFA challenges, verification/reset/recovery tokens, sharing links, and active uploads; preserves files, versions, trash, and quota for a 7-day window. Idempotent for already-`DISABLED` accounts. |
+| `POST` | `/api/v1/auth/account-recovery/request` | Public *(CSRF)* | Generic non-enumerating response. Sends single-use 256-bit `#token=` recovery link (SHA-256 hashed in `recovery_tokens`) only to eligible `DISABLED` accounts inside their 7-day window (not suspended/rejected). Enforces 60s cooldown and hourly cap. |
+| `POST` | `/api/v1/auth/account-recovery/confirm` | Public *(CSRF)* | Atomically consumes token, sets new Argon2id password, requires MFA when enabled, preserves role/MFA/approval/files/versions/quota, never restores revoked sessions or sharing links, and never auto-authenticates. |
+
+- **Admin Users (`GET /api/v1/admin/users`):** extended with `status=PENDING_DELETION|PURGING|PURGED` filters plus `disabledAt`, `purgeAfter`, `purgeStartedAt`, `purgeCompletedAt`, `purgeAttempts`, and `purgeLastError`.
+- **Presigned URL limitation:** Previously issued short-lived presigned S3 GET URLs remain valid until their natural expiry; OBSTRIX revokes all new downloads, API access, sessions, and sharing links immediately.

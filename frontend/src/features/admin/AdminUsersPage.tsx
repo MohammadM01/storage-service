@@ -274,6 +274,9 @@ export default function AdminUsersPage() {
     { value: "APPROVED", label: "Approved", count: counts?.approved },
     { value: "REJECTED", label: "Rejected", count: counts?.rejected },
     { value: "SUSPENDED", label: "Suspended", count: counts?.suspended },
+    { value: "PENDING_DELETION", label: "Pending Deletion" },
+    { value: "PURGING", label: "Purging" },
+    { value: "PURGED", label: "Purged" },
   ];
 
   const budgetPercent = platformBudget && platformBudget.maxPlatformBytes > 0
@@ -535,7 +538,38 @@ export default function AdminUsersPage() {
                         )}
                       </td>
                       <td className="px-3 py-3">
-                        <StatusBadge status={row.approvalStatus} />
+                        <div className="space-y-1">
+                          <StatusBadge status={row.approvalStatus} />
+                          {row.accountStatus === "DISABLED" && (
+                            <div className="space-y-0.5">
+                              <Badge variant="destructive" className="text-[10px]">
+                                Pending Deletion
+                              </Badge>
+                              {row.purgeAfter && (
+                                <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                                  Deadline: {formatDateTime(row.purgeAfter)}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          {row.accountStatus === "PURGING" && (
+                            <div className="space-y-0.5">
+                              <Badge variant="warning" className="text-[10px]">
+                                Purging ({row.purgeAttempts ?? 0})
+                              </Badge>
+                              {row.purgeLastError && (
+                                <p className="max-w-[180px] truncate text-[10px] text-destructive" title={row.purgeLastError}>
+                                  {row.purgeLastError}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          {row.accountStatus === "PURGED" && (
+                            <Badge variant="secondary" className="text-[10px]">
+                              Purged
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-foreground">
                         {row.activeFileCount.toLocaleString()}

@@ -277,9 +277,9 @@ npm run typecheck; npm run lint; npm run build
 | [hld/03-security-sharing.md](docs/hld/03-security-sharing.md) | Authentication, sessions, CSRF, RBAC, and revocable sharing |
 | [hld/04-file-lifecycle.md](docs/hld/04-file-lifecycle.md) | Versioning, recycle bin, quota accounting, and cleanup gates |
 | [hld/05-reliability-deployment.md](docs/hld/05-reliability-deployment.md) | Reliability, backups, monitoring, and deployment topology |
-| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V14`) |
+| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V21`, `30` tables) |
 | [05-low-level-design.md](docs/05-low-level-design.md) | Package structure, interfaces, validation & quarantine LLD |
-| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`53` endpoints), errors, idempotency |
+| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`80` endpoints), errors, idempotency |
 | [07-deployment.md](docs/07-deployment.md) | Isolated Docker Compose, Nginx, ClamAV, HTTPS overlay, backup/restore |
 
 ---
@@ -288,9 +288,8 @@ npm run typecheck; npm run lint; npm run build
 
 - **Single-node scope:** Nginx, Spring Boot, PostgreSQL, SeaweedFS, and ClamAV are single points of failure with no HA or automatic failover.
 - **ClamAV memory footprint:** Full signature databases require `~1 GiB` RAM; plan `>= 2–4 GiB` RAM or a dedicated scanner host for cloud deployments.
-- **In-memory rate limiting:** `InMemoryRateLimiter` lives inside one JVM process.
-- **Pre-existing skipped scans:** Uploads created strictly when `MALWARE_SCAN_ENABLED=false` (e.g., isolated test profiles) record `SKIPPED` — never `CLEAN`.
-- **Unfinished areas:** Password-recovery email delivery, MFA, CI/CD pipelines, distributed rate limiting, off-host backup automation, full PDF/image-pixel decoding, and public cloud deployment remain unimplemented.
+- **Previously issued presigned URLs:** Short-lived presigned S3 GET URLs remain valid until their natural expiry; account deletion, logout, and suspension immediately block all new downloads, API access, sessions, and sharing links.
+- **Unfinished areas:** CI/CD pipelines, off-host backup automation, and public cloud deployment remain unimplemented.
 - **S3 compatibility scope:** Verified locally against SeaweedFS `4.58` and AWS SDK for Java v2 `2.61.4`; other S3 providers should be integration-tested before switching.
 
 ---
