@@ -109,6 +109,7 @@ export async function initiateMultipartUpload(params: {
   contentType?: string;
   duplicatePolicy: DuplicatePolicy;
   targetFileId?: string;
+  folderId?: string | null;
   ifMatch?: string;
   idempotencyKey: string;
   partSizeBytes?: number;
@@ -126,6 +127,7 @@ export async function initiateMultipartUpload(params: {
       contentType: params.contentType,
       duplicatePolicy: params.duplicatePolicy,
       targetFileId: params.targetFileId,
+      folderId: params.folderId ?? undefined,
       partSizeBytes: params.partSizeBytes,
     },
     { headers }

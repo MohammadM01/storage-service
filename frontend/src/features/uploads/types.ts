@@ -18,6 +18,7 @@ export interface UploadQueueItem {
   file: File;
   mode: "SIMPLE" | "MULTIPART";
   duplicatePolicy: DuplicatePolicy;
+  destinationFolderId?: string | null;
   targetFileId?: string;
   targetDisplayName?: string;
   ifMatch?: string;

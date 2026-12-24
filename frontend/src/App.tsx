@@ -91,6 +91,7 @@ export default function App() {
                   <Route element={<ProtectedRoute />}>
                     <Route element={<AppLayout />}>
                       <Route index element={<FilesPage />} />
+                      <Route path="/folders/:folderId" element={<FilesPage />} />
                       <Route path="/shares" element={<SharesPage />} />
                       <Route path="/activity" element={<ActivityPage />} />
                       <Route path="/trash" element={<TrashPage />} />

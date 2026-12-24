@@ -17,19 +17,7 @@ function extractHashToken(): string | null {
 export function RecoverAccountPage() {
   const location = useLocation();
   const [token, setToken] = useState<string | null>(() => extractHashToken());
-
-  // Re-extract token if user navigates to /recover-account#token=... while already on this route.
-  useEffect(() => {
-    if (location.hash && location.hash.includes("token=")) {
-      const next = extractHashToken();
-      if (next) {
-        setToken(next);
-        setExpiredError(false);
-        setErrorMessage(null);
-      }
-      window.history.replaceState(null, "", window.location.pathname);
-    }
-  }, [location.hash]);
+  const [seenHash, setSeenHash] = useState(location.hash);
 
   // Request mode state
   const [email, setEmail] = useState("");
@@ -48,12 +36,25 @@ export function RecoverAccountPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // React-recommended render-time sync when hash fragment changes on the same route.
+  if (location.hash !== seenHash) {
+    setSeenHash(location.hash);
+    if (location.hash && location.hash.includes("token=")) {
+      const next = extractHashToken();
+      if (next) {
+        setToken(next);
+        setExpiredError(false);
+        setErrorMessage(null);
+      }
+    }
+  }
+
   // Immediately clear token fragment from address bar so it is not leaked in referrer/history.
   useEffect(() => {
     if (window.location.hash && window.location.hash.includes("token=")) {
       window.history.replaceState(null, "", window.location.pathname);
     }
-  }, []);
+  }, [location.hash]);
 
   const handleRequest = async (e: FormEvent) => {
     e.preventDefault();

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Folder,
   Loader2,
   RotateCcw,
   Trash2,
@@ -32,6 +33,13 @@ import {
   TRASH_QUERY_KEY,
 } from "./api";
 import { FileTypeIcon } from "./FileTypeIcon";
+import {
+  FOLDERS_QUERY_KEY,
+  listTrashedFolders,
+  permanentlyDeleteFolder,
+  restoreFolder,
+  type FolderTrashItem,
+} from "./foldersApi";
 import type { TrashItem } from "./types";
 
 const PAGE_SIZE = 20;
@@ -51,6 +59,7 @@ export function TrashPage() {
   const [page, setPage] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmItem, setConfirmItem] = useState<TrashItem | null>(null);
+  const [confirmFolder, setConfirmFolder] = useState<FolderTrashItem | null>(null);
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [...TRASH_QUERY_KEY, { page, size: PAGE_SIZE }],
@@ -58,13 +67,55 @@ export function TrashPage() {
     placeholderData: (prev) => prev,
   });
 
+  const trashedFoldersQuery = useQuery({
+    queryKey: [...FOLDERS_QUERY_KEY, "trash"],
+    queryFn: listTrashedFolders,
+  });
+
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: TRASH_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
     ]);
+  };
+
+  const handleRestoreFolder = async (folder: FolderTrashItem) => {
+    setBusyId(folder.folderId);
+    try {
+      const res = await restoreFolder(folder.folderId, `"v${folder.lockVersion}"`);
+      const note = res.restoredToRoot ? " to My Files (original parent deleted)" : "";
+      toast.success(
+        res.renamedOnConflict
+          ? `Restored folder as "${res.displayName}"${note}`
+          : `Restored folder "${res.displayName}"${note}`
+      );
+      await refreshAll();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+      await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePermanentDeleteFolder = async () => {
+    if (!confirmFolder) return;
+    setBusyId(confirmFolder.folderId);
+    try {
+      await permanentlyDeleteFolder(confirmFolder.folderId, `"v${confirmFolder.lockVersion}"`);
+      toast.success(`Scheduled permanent cleanup for folder "${confirmFolder.displayName}"`);
+      setConfirmFolder(null);
+      await refreshAll();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+      setConfirmFolder(null);
+      await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleRestore = async (item: TrashItem) => {
@@ -146,7 +197,73 @@ export function TrashPage() {
         </div>
       )}
 
-      {!isLoading && !isError && items.length === 0 && (
+      {trashedFoldersQuery.data && trashedFoldersQuery.data.length > 0 && (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="border-b border-border bg-secondary/40 px-4 py-2 text-xs font-medium text-muted-foreground">
+            Deleted Folders
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <tbody className="divide-y divide-border">
+                {trashedFoldersQuery.data.map((folder) => {
+                  const isBusy = busyId === folder.folderId;
+                  return (
+                    <tr key={folder.folderId} className="hover:bg-secondary/40 transition-colors">
+                      <td className="px-4 py-3 max-w-0">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                            <Folder className="h-4 w-4" strokeWidth={1.75} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-[14px] font-medium text-foreground">{folder.displayName}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {folder.affectedSubfolders} subfolder(s), {folder.affectedFiles} file(s)
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="hidden md:table-cell px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                        {formatDateTime(folder.deletedAt)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <Badge variant={folder.expired ? "destructive" : "warning"}>
+                          {formatRemaining(folder.remainingSeconds, folder.expired)}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={folder.expired || isBusy}
+                            onClick={() => void handleRestoreFolder(folder)}
+                            className="h-7 px-2.5 text-xs gap-1"
+                          >
+                            {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                            Restore
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            disabled={isBusy}
+                            onClick={() => setConfirmFolder(folder)}
+                            aria-label={`Permanently delete folder ${folder.displayName}`}
+                            className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && !isError && items.length === 0 && (!trashedFoldersQuery.data || trashedFoldersQuery.data.length === 0) && (
         <div className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-card/50 px-6 py-14 text-center">
           <Trash2 className="h-7 w-7 text-muted-foreground" strokeWidth={1.6} />
           <h2 className="mt-3 text-base font-medium text-foreground">Recycle Bin is empty</h2>
@@ -248,6 +365,33 @@ export function TrashPage() {
           </div>
         </div>
       )}
+
+      <Dialog open={Boolean(confirmFolder)} onOpenChange={(open) => (!busyId && !open ? setConfirmFolder(null) : undefined)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />
+              </span>
+              Permanently delete folder?
+            </DialogTitle>
+            <DialogDescription className="pt-1.5 leading-relaxed">
+              <span className="font-medium text-foreground">{confirmFolder?.displayName}</span> and
+              all nested files ({confirmFolder?.affectedFiles ?? 0} file(s), {confirmFolder?.affectedSubfolders ?? 0} subfolder(s))
+              will be queued for irreversible physical removal.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmFolder(null)} disabled={Boolean(busyId)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={() => void handlePermanentDeleteFolder()} disabled={Boolean(busyId)}>
+              {busyId && <Loader2 className="h-4 w-4 animate-spin" />}
+              Delete permanently
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(confirmItem)} onOpenChange={(open) => (!busyId && !open ? setConfirmItem(null) : undefined)}>
         <DialogContent className="sm:max-w-md">

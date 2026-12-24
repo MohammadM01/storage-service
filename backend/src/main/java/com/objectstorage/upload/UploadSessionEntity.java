@@ -37,6 +37,9 @@ class UploadSessionEntity implements Persistable<UUID> {
     @Column(name = "owner_user_id", nullable = false, updatable = false)
     private UUID ownerUserId;
 
+    @Column(name = "destination_folder_id")
+    private UUID destinationFolderId;
+
     @Column(name = "target_file_id")
     private UUID targetFileId;
 

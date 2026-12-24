@@ -277,9 +277,9 @@ npm run typecheck; npm run lint; npm run build
 | [hld/03-security-sharing.md](docs/hld/03-security-sharing.md) | Authentication, sessions, CSRF, RBAC, and revocable sharing |
 | [hld/04-file-lifecycle.md](docs/hld/04-file-lifecycle.md) | Versioning, recycle bin, quota accounting, and cleanup gates |
 | [hld/05-reliability-deployment.md](docs/hld/05-reliability-deployment.md) | Reliability, backups, monitoring, and deployment topology |
-| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V21`, `30` tables) |
+| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V22`, `31` tables) |
 | [05-low-level-design.md](docs/05-low-level-design.md) | Package structure, interfaces, validation & quarantine LLD |
-| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`80` endpoints), errors, idempotency |
+| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`89` endpoints), errors, idempotency |
 | [07-deployment.md](docs/07-deployment.md) | Isolated Docker Compose, Nginx, ClamAV, HTTPS overlay, backup/restore |
 
 ---

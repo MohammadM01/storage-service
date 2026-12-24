@@ -142,7 +142,7 @@ class FileRepositoryIntegrationTest {
                     f.activate(t0);
                     fileRepository.saveAndFlush(f);
                 }));
-        assertPsqlConstraint(dupNameEx, "23505", "uq_files_active_owner_lower_name");
+        assertPsqlConstraint(dupNameEx, "23505", "uq_files_active_owner_root_name");
 
         // Same active filename for different owner succeeds
         tx.executeWithoutResult(status -> {

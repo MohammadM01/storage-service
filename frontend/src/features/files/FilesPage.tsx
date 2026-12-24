@@ -1,10 +1,13 @@
 import { useRef, useEffect, useState, type ChangeEvent, type DragEvent } from "react";
-import { useOutletContext } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   History,
   Info,
   LayoutGrid,
@@ -41,11 +44,24 @@ import {
   downloadFileContent,
   fetchSafeImagePreview,
   FILES_QUERY_KEY,
-  listFiles,
   renameFile,
   softDeleteFile,
   TRASH_QUERY_KEY,
 } from "./api";
+import {
+  createFolder,
+  FOLDERS_QUERY_KEY,
+  listDirectoryContents,
+  renameFolder,
+  softDeleteFolder,
+  type DirectoryEntry,
+} from "./foldersApi";
+import {
+  CreateFolderDialog,
+  DeleteFolderDialog,
+  FolderPropertiesDialog,
+  RenameFolderDialog,
+} from "./FolderDialogs";
 import { DeleteFileDialog } from "./DeleteFileDialog";
 import { FileDetailsDrawer } from "./FileDetailsDrawer";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -62,6 +78,9 @@ interface AppOutletContext {
 }
 
 export function FilesPage() {
+  const { folderId: routeFolderId } = useParams<{ folderId?: string }>();
+  const currentFolderId = routeFolderId ?? null;
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { enqueueFiles, enqueueNewVersion } = useUploads();
   const outletCtx = useOutletContext<AppOutletContext | null>();
@@ -71,9 +90,30 @@ export function FilesPage() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sort, setSort] = useState<SortOptionValue>("updatedAt,desc");
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ folderId: string | null; value: number }>({
+    folderId: currentFolderId,
+    value: 1,
+  });
+  const page = pageState.folderId === currentFolderId ? pageState.value : 1;
+  const setPage = (next: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const current = prev.folderId === currentFolderId ? prev.value : 1;
+      const value = typeof next === "function" ? next(current) : next;
+      return { folderId: currentFolderId, value };
+    });
+  };
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [dragOverlay, setDragOverlay] = useState(false);
+
+  const [createFolderOpen, setCreateFolderOpen] = useState(false);
+  const [createFolderBusy, setCreateFolderBusy] = useState(false);
+  const [createFolderError, setCreateFolderError] = useState<string | null>(null);
+  const [renameFolderTarget, setRenameFolderTarget] = useState<DirectoryEntry | null>(null);
+  const [renameFolderBusy, setRenameFolderBusy] = useState(false);
+  const [renameFolderError, setRenameFolderError] = useState<string | null>(null);
+  const [propsFolderId, setPropsFolderId] = useState<string | null>(null);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<DirectoryEntry | null>(null);
+  const [deleteFolderBusy, setDeleteFolderBusy] = useState(false);
 
   const [selectedFile, setSelectedFile] = useState<FileListItem | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -92,15 +132,81 @@ export function FilesPage() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
-      setPage(1);
+      setPageState((prev) => ({ folderId: prev.folderId, value: 1 }));
     }, 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
-    queryKey: [...FILES_QUERY_KEY, { page, size: PAGE_SIZE, sort, q: debouncedQuery }],
-    queryFn: () => listFiles({ page, size: PAGE_SIZE, sort, q: debouncedQuery }),
+    queryKey: [...FOLDERS_QUERY_KEY, "contents", currentFolderId, { page, size: PAGE_SIZE, sort, q: debouncedQuery }],
+    queryFn: () => listDirectoryContents({ folderId: currentFolderId, page, size: PAGE_SIZE, sort, q: debouncedQuery }),
     placeholderData: (prev) => prev,
+  });
+
+  const refreshDirectory = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: TRASH_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
+    ]);
+  };
+
+  const handleCreateFolder = async (name: string) => {
+    setCreateFolderBusy(true);
+    setCreateFolderError(null);
+    try {
+      await createFolder({ name, parentFolderId: currentFolderId });
+      toast.success(`Created folder "${name}"`);
+      setCreateFolderOpen(false);
+      await refreshDirectory();
+    } catch (err) {
+      setCreateFolderError(toApiClientError(err).message);
+    } finally {
+      setCreateFolderBusy(false);
+    }
+  };
+
+  const handleRenameFolder = async (name: string) => {
+    if (!renameFolderTarget) return;
+    setRenameFolderBusy(true);
+    setRenameFolderError(null);
+    try {
+      await renameFolder(renameFolderTarget.id, name, `"v${renameFolderTarget.lockVersion}"`);
+      toast.success(`Renamed folder to "${name}"`);
+      setRenameFolderTarget(null);
+      await refreshDirectory();
+    } catch (err) {
+      setRenameFolderError(toApiClientError(err).message);
+    } finally {
+      setRenameFolderBusy(false);
+    }
+  };
+
+  const handleDeleteFolder = async () => {
+    if (!deleteFolderTarget) return;
+    setDeleteFolderBusy(true);
+    try {
+      await softDeleteFolder(deleteFolderTarget.id, `"v${deleteFolderTarget.lockVersion}"`);
+      toast.success(`Moved folder "${deleteFolderTarget.displayName}" to Recycle Bin`);
+      setDeleteFolderTarget(null);
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setDeleteFolderBusy(false);
+    }
+  };
+
+  const entryToFileItem = (entry: DirectoryEntry): FileListItem => ({
+    fileId: entry.id,
+    displayName: entry.displayName,
+    sizeBytes: entry.sizeBytes ?? 0,
+    contentType: entry.contentType ?? "application/octet-stream",
+    versionCount: entry.versionCount ?? 1,
+    lockVersion: entry.lockVersion,
+    updatedAt: entry.updatedAt,
   });
 
   const handleOpenDetails = (file: FileListItem) => {
@@ -197,6 +303,7 @@ export function FilesPage() {
       setDeleteTarget(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: TRASH_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
@@ -217,14 +324,23 @@ export function FilesPage() {
     e.preventDefault();
     setDragOverlay(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      enqueueFiles(Array.from(e.dataTransfer.files), "KEEP_BOTH");
+      enqueueFiles(Array.from(e.dataTransfer.files), "KEEP_BOTH", currentFolderId);
     }
   };
 
   const items = data?.items ?? [];
+  const breadcrumbs = data?.breadcrumbs ?? [];
+  const currentTitle = data?.currentFolder?.displayName ?? "My Files";
   const totalItems = data?.totalItems ?? 0;
   const totalPages = data?.totalPages ?? 0;
   const hasSearch = debouncedQuery.length > 0;
+  const visibleCrumbs =
+    breadcrumbs.length > 4
+      ? [
+          { folderId: "__ellipsis__", displayName: "…", depth: 0 },
+          ...breadcrumbs.slice(breadcrumbs.length - 3),
+        ]
+      : breadcrumbs;
 
   return (
     <div
@@ -254,23 +370,58 @@ export function FilesPage() {
         </div>
       )}
 
-      {/* Workspace heading */}
+      {/* Workspace heading & breadcrumbs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-[28px] font-semibold tracking-[-0.03em] leading-tight text-foreground">
-            My Files
+        <div className="min-w-0">
+          <nav aria-label="Breadcrumb" className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            <Link to="/" className="hover:text-foreground hover:underline font-medium">
+              My Files
+            </Link>
+            {visibleCrumbs.map((crumb, idx) => (
+              <span key={`${crumb.folderId}-${idx}`} className="inline-flex items-center gap-1">
+                <ChevronRight className="h-3 w-3 shrink-0" />
+                {crumb.folderId === "__ellipsis__" ? (
+                  <span>…</span>
+                ) : crumb.folderId === currentFolderId ? (
+                  <span className="font-medium text-foreground truncate max-w-[160px]">{crumb.displayName}</span>
+                ) : (
+                  <Link
+                    to={`/folders/${crumb.folderId}`}
+                    className="hover:text-foreground hover:underline truncate max-w-[140px]"
+                  >
+                    {crumb.displayName}
+                  </Link>
+                )}
+              </span>
+            ))}
+          </nav>
+          <h1 className="text-[28px] font-semibold tracking-[-0.03em] leading-tight text-foreground truncate">
+            {currentTitle}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground tabular-nums">
             {isLoading
               ? "Loading workspace…"
-              : `${totalItems.toLocaleString()} active file${totalItems === 1 ? "" : "s"}`}
+              : `${totalItems.toLocaleString()} item${totalItems === 1 ? "" : "s"}`}
             {hasSearch && !isLoading ? ` matching "${debouncedQuery}"` : ""}
           </p>
         </div>
 
         {/* Controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 sm:w-64 sm:flex-none">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8.5 gap-1.5"
+            onClick={() => {
+              setCreateFolderError(null);
+              setCreateFolderOpen(true);
+            }}
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            New Folder
+          </Button>
+          <div className="relative flex-1 sm:w-56 sm:flex-none">
             <Search
               className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
               strokeWidth={1.75}
@@ -436,59 +587,145 @@ export function FilesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {items.map((file) => (
-                  <tr
-                    key={file.fileId}
-                    className={cn(
-                      "group transition-colors duration-150 hover:bg-secondary/50",
-                      selectedFile?.fileId === file.fileId && detailsOpen && "bg-accent"
-                    )}
-                  >
-                    <td className="px-4 py-2.5 max-w-0">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDetails(file)}
-                        className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
+                {items.map((entry) => {
+                  if (entry.entryType === "FOLDER") {
+                    return (
+                      <tr
+                        key={`folder-${entry.id}`}
+                        className="group transition-colors duration-150 hover:bg-secondary/50"
                       >
-                        <FileTypeIcon filename={file.displayName} contentType={file.contentType} />
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className="truncate text-[14px] font-medium text-foreground group-hover:text-primary transition-colors"
-                            title={file.displayName}
+                        <td className="px-4 py-2.5 max-w-0">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/folders/${entry.id}`)}
+                            onDoubleClick={() => navigate(`/folders/${entry.id}`)}
+                            className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
                           >
-                            {file.displayName}
-                          </p>
-                          <p className="text-xs text-muted-foreground sm:hidden font-mono tabular-nums">
-                            {formatBytes(file.sizeBytes)} · {formatRelativeDate(file.updatedAt)}
-                          </p>
-                        </div>
-                      </button>
-                    </td>
-                    <td className="hidden sm:table-cell px-4 py-2.5 text-xs font-mono text-muted-foreground tabular-nums whitespace-nowrap">
-                      {formatBytes(file.sizeBytes)}
-                    </td>
-                    <td
-                      className="hidden md:table-cell px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap"
-                      title={formatDateTime(file.updatedAt)}
+                            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                              <Folder className="h-4.5 w-4.5" strokeWidth={1.75} />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className="truncate text-[14px] font-medium text-foreground group-hover:text-primary transition-colors"
+                                title={entry.displayName}
+                              >
+                                {entry.displayName}
+                              </p>
+                              <p className="text-xs text-muted-foreground sm:hidden">
+                                Folder · {formatRelativeDate(entry.updatedAt)}
+                              </p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="hidden sm:table-cell px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
+                          —
+                        </td>
+                        <td
+                          className="hidden md:table-cell px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap"
+                          title={formatDateTime(entry.updatedAt)}
+                        >
+                          {formatRelativeDate(entry.updatedAt)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Actions for folder ${entry.displayName}`}
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-44">
+                              <DropdownMenuItem onClick={() => navigate(`/folders/${entry.id}`)}>
+                                <FolderOpen className="h-4 w-4" />
+                                Open
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
+                                <Info className="h-4 w-4" />
+                                Properties
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setRenameFolderError(null);
+                                  setRenameFolderTarget(entry);
+                                }}
+                              >
+                                <Pencil className="h-4 w-4" />
+                                Rename
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onClick={() => setDeleteFolderTarget(entry)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                                Move to Recycle Bin
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </td>
+                      </tr>
+                    );
+                  }
+                  const file = entryToFileItem(entry);
+                  return (
+                    <tr
+                      key={file.fileId}
+                      className={cn(
+                        "group transition-colors duration-150 hover:bg-secondary/50",
+                        selectedFile?.fileId === file.fileId && detailsOpen && "bg-accent"
+                      )}
                     >
-                      {formatRelativeDate(file.updatedAt)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <FileActionsMenu
-                        file={file}
-                        onDetails={() => handleOpenDetails(file)}
-                        onVersions={() => handleOpenVersions(file)}
-                        onNewVersion={() => handleTriggerNewVersion(file)}
-                        onShare={() =>
-                          handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
-                        }
-                        onRename={() => handleRequestRename(file)}
-                        onDownload={() => void handleDownload(file)}
-                        onDelete={() => handleRequestDelete(file)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                      <td className="px-4 py-2.5 max-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetails(file)}
+                          className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
+                        >
+                          <FileTypeIcon filename={file.displayName} contentType={file.contentType} />
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className="truncate text-[14px] font-medium text-foreground group-hover:text-primary transition-colors"
+                              title={file.displayName}
+                            >
+                              {file.displayName}
+                            </p>
+                            <p className="text-xs text-muted-foreground sm:hidden font-mono tabular-nums">
+                              {formatBytes(file.sizeBytes)} · {formatRelativeDate(file.updatedAt)}
+                            </p>
+                          </div>
+                        </button>
+                      </td>
+                      <td className="hidden sm:table-cell px-4 py-2.5 text-xs font-mono text-muted-foreground tabular-nums whitespace-nowrap">
+                        {formatBytes(file.sizeBytes)}
+                      </td>
+                      <td
+                        className="hidden md:table-cell px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap"
+                        title={formatDateTime(file.updatedAt)}
+                      >
+                        {formatRelativeDate(file.updatedAt)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <FileActionsMenu
+                          file={file}
+                          onDetails={() => handleOpenDetails(file)}
+                          onVersions={() => handleOpenVersions(file)}
+                          onNewVersion={() => handleTriggerNewVersion(file)}
+                          onShare={() =>
+                            handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
+                          }
+                          onRename={() => handleRequestRename(file)}
+                          onDownload={() => void handleDownload(file)}
+                          onDelete={() => handleRequestDelete(file)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -503,54 +740,107 @@ export function FilesPage() {
             isFetching && "opacity-75"
           )}
         >
-          {items.map((file) => (
-            <div
-              key={file.fileId}
-              className={cn(
-                "group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong",
-                selectedFile?.fileId === file.fileId && detailsOpen && "border-primary/50 bg-accent/40"
-              )}
-            >
-              <button
-                type="button"
-                aria-label={`Open details for ${file.displayName}`}
-                onClick={() => handleOpenDetails(file)}
-                className="flex h-32 w-full items-center justify-center border-b border-border bg-muted/75 overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          {items.map((entry) => {
+            if (entry.entryType === "FOLDER") {
+              return (
+                <div
+                  key={`folder-${entry.id}`}
+                  className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong"
+                >
+                  <button
+                    type="button"
+                    aria-label={`Open folder ${entry.displayName}`}
+                    onClick={() => navigate(`/folders/${entry.id}`)}
+                    className="flex h-32 w-full items-center justify-center border-b border-border bg-primary/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <Folder className="h-12 w-12 text-primary/80" strokeWidth={1.5} />
+                  </button>
+                  <div className="flex items-start justify-between gap-2 p-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/folders/${entry.id}`)}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <p className="truncate text-[13px] font-medium text-foreground group-hover:text-primary transition-colors">
+                        {entry.displayName}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        Folder · {formatRelativeDate(entry.updatedAt)}
+                      </p>
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="ghost" size="icon-sm" className="h-7 w-7 text-muted-foreground">
+                          <MoreHorizontal className="h-4 w-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
+                          <Info className="h-4 w-4" /> Properties
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => { setRenameFolderError(null); setRenameFolderTarget(entry); }}>
+                          <Pencil className="h-4 w-4" /> Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteFolderTarget(entry)}>
+                          <Trash2 className="h-4 w-4" /> Move to Recycle Bin
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </div>
+              );
+            }
+            const file = entryToFileItem(entry);
+            return (
+              <div
+                key={file.fileId}
+                className={cn(
+                  "group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong",
+                  selectedFile?.fileId === file.fileId && detailsOpen && "border-primary/50 bg-accent/40"
+                )}
               >
-                <FileThumbnail file={file} />
-              </button>
-
-              <div className="flex items-start justify-between gap-2 p-3">
                 <button
                   type="button"
+                  aria-label={`Open details for ${file.displayName}`}
                   onClick={() => handleOpenDetails(file)}
-                  className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
+                  className="flex h-32 w-full items-center justify-center border-b border-border bg-muted/75 overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <p
-                    className="truncate text-[13px] font-medium text-foreground group-hover:text-primary transition-colors"
-                    title={file.displayName}
-                  >
-                    {file.displayName}
-                  </p>
-                  <p className="mt-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">
-                    {formatBytes(file.sizeBytes)} · {formatRelativeDate(file.updatedAt)}
-                  </p>
+                  <FileThumbnail file={file} />
                 </button>
-                <FileActionsMenu
-                  file={file}
-                  onDetails={() => handleOpenDetails(file)}
-                  onVersions={() => handleOpenVersions(file)}
-                  onNewVersion={() => handleTriggerNewVersion(file)}
-                  onShare={() =>
-                    handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
-                  }
-                  onRename={() => handleRequestRename(file)}
-                  onDownload={() => void handleDownload(file)}
-                  onDelete={() => handleRequestDelete(file)}
-                />
+
+                <div className="flex items-start justify-between gap-2 p-3">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDetails(file)}
+                    className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
+                  >
+                    <p
+                      className="truncate text-[13px] font-medium text-foreground group-hover:text-primary transition-colors"
+                      title={file.displayName}
+                    >
+                      {file.displayName}
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">
+                      {formatBytes(file.sizeBytes)} · {formatRelativeDate(file.updatedAt)}
+                    </p>
+                  </button>
+                  <FileActionsMenu
+                    file={file}
+                    onDetails={() => handleOpenDetails(file)}
+                    onVersions={() => handleOpenVersions(file)}
+                    onNewVersion={() => handleTriggerNewVersion(file)}
+                    onShare={() =>
+                      handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
+                    }
+                    onRename={() => handleRequestRename(file)}
+                    onDownload={() => void handleDownload(file)}
+                    onDelete={() => handleRequestDelete(file)}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -599,6 +889,38 @@ export function FilesPage() {
         open={versionsOpen}
         onOpenChange={setVersionsOpen}
         onRequestShare={handleOpenShare}
+      />
+
+      <CreateFolderDialog
+        open={createFolderOpen}
+        onOpenChange={setCreateFolderOpen}
+        onSubmit={handleCreateFolder}
+        busy={createFolderBusy}
+        error={createFolderError}
+      />
+
+      <RenameFolderDialog
+        open={Boolean(renameFolderTarget)}
+        initialName={renameFolderTarget?.displayName ?? ""}
+        onOpenChange={(open) => !open && setRenameFolderTarget(null)}
+        onSubmit={handleRenameFolder}
+        busy={renameFolderBusy}
+        error={renameFolderError}
+      />
+
+      <FolderPropertiesDialog
+        folderId={propsFolderId}
+        open={Boolean(propsFolderId)}
+        onOpenChange={(open) => !open && setPropsFolderId(null)}
+      />
+
+      <DeleteFolderDialog
+        folderId={deleteFolderTarget?.id ?? null}
+        folderName={deleteFolderTarget?.displayName ?? ""}
+        open={Boolean(deleteFolderTarget)}
+        onOpenChange={(open) => !open && setDeleteFolderTarget(null)}
+        onConfirm={handleDeleteFolder}
+        busy={deleteFolderBusy}
       />
 
       <ShareDialog

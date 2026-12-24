@@ -126,7 +126,8 @@ class MultipartUploadController {
             String contentType,
             String duplicatePolicy,
             UUID targetFileId,
-            Integer partSizeBytes
+            Integer partSizeBytes,
+            UUID folderId
     ) {
     }
 
@@ -153,7 +154,8 @@ class MultipartUploadController {
                 request.targetFileId(),
                 ifMatch,
                 idempotencyKey,
-                request.partSizeBytes()));
+                request.partSizeBytes(),
+                request.folderId()));
 
         MultipartSessionDto body = result.session();
         URI location = URI.create("/api/v1/uploads/multipart/" + body.uploadId());

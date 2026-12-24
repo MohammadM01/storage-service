@@ -28,6 +28,18 @@ interface FileRepository extends Repository<FileEntity, UUID> {
             SELECT COUNT(f) > 0 FROM FileEntity f
             WHERE f.ownerUserId = :ownerUserId
               AND f.fileState = com.objectstorage.file.FileState.ACTIVE
+              AND ((:folderId IS NULL AND f.folderId IS NULL) OR f.folderId = :folderId)
+              AND LOWER(f.displayName) = LOWER(:displayName)
+            """)
+    boolean existsActiveByOwnerAndFolderAndDisplayNameIgnoreCase(@Param("ownerUserId") UUID ownerUserId,
+                                                                 @Param("folderId") UUID folderId,
+                                                                 @Param("displayName") String displayName);
+
+    @Query("""
+            SELECT COUNT(f) > 0 FROM FileEntity f
+            WHERE f.ownerUserId = :ownerUserId
+              AND f.folderId IS NULL
+              AND f.fileState = com.objectstorage.file.FileState.ACTIVE
               AND LOWER(f.displayName) = LOWER(:displayName)
             """)
     boolean existsActiveByOwnerAndDisplayNameIgnoreCase(@Param("ownerUserId") UUID ownerUserId,

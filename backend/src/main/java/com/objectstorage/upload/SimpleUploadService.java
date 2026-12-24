@@ -60,7 +60,8 @@ public class SimpleUploadService {
 
     private static final Pattern HEX_SHA256 = Pattern.compile("^[0-9a-fA-F]{64}$");
     private static final String PG_UNIQUE_VIOLATION = "23505";
-    private static final String UQ_ACTIVE_FILENAME = "uq_files_active_owner_lower_name";
+    private static final String UQ_ACTIVE_FILENAME_ROOT = "uq_files_active_owner_root_name";
+    private static final String UQ_ACTIVE_FILENAME_FOLDER = "uq_files_active_owner_folder_name";
     private static final String UQ_IDEMPOTENCY = "uq_upload_sessions_owner_idempotency_key";
 
     private final UploadSessionRepository uploadSessionRepository;
@@ -105,8 +106,23 @@ public class SimpleUploadService {
             String rawIdempotencyKey,
             String rawExpectedSha256,
             String declaredContentType,
-            InputStream bodyStream
+            InputStream bodyStream,
+            UUID destinationFolderId
     ) {
+        public UploadCommand(
+                UUID ownerUserId,
+                String rawFilenameHeader,
+                String rawExpectedFileSize,
+                long contentLengthHeader,
+                String rawDuplicatePolicy,
+                String rawIdempotencyKey,
+                String rawExpectedSha256,
+                String declaredContentType,
+                InputStream bodyStream) {
+            this(ownerUserId, rawFilenameHeader, rawExpectedFileSize, contentLengthHeader,
+                    rawDuplicatePolicy, rawIdempotencyKey, rawExpectedSha256, declaredContentType,
+                    bodyStream, null);
+        }
     }
 
     public record UploadResult(boolean replayed, FileUploadResponse response, boolean quarantined) {
@@ -190,7 +206,8 @@ public class SimpleUploadService {
                     explicitTargetFileId,
                     ifMatchHeader,
                     idempotencyKey,
-                    fingerprint));
+                    fingerprint,
+                    cmd.destinationFolderId()));
         } catch (DataIntegrityViolationException ex) {
             if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_IDEMPOTENCY)) {
                 throw new ApiException(
@@ -200,7 +217,8 @@ public class SimpleUploadService {
                         "An upload with this Idempotency-Key is already in progress.",
                         "UPLOAD_IN_PROGRESS");
             }
-            if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME)) {
+            if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME_ROOT)
+                    || isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME_FOLDER)) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
                         "duplicate-filename",
@@ -326,7 +344,8 @@ public class SimpleUploadService {
                 durationMs));
             return new UploadResult(false, response, scanProperties.enabled());
         } catch (DataIntegrityViolationException ex) {
-            if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME)) {
+            if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME_ROOT)
+                    || isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_ACTIVE_FILENAME_FOLDER)) {
                 compensateFailure(cmd.ownerUserId(), prepared, sanitizedFilename, countingStream.bytesRead(),
                         elapsedMs(startNanos), true, "FILENAME_RACE_CONFLICT");
                 throw new ApiException(
@@ -359,7 +378,8 @@ public class SimpleUploadService {
                                            UUID explicitTargetFileId,
                                            String ifMatchHeader,
                                            String idempotencyKey,
-                                           String fingerprint) {
+                                           String fingerprint,
+                                           UUID destinationFolderId) {
         if (!authService.isUserActive(ownerUserId)) {
             throw accountDisabled();
         }
@@ -445,9 +465,9 @@ public class SimpleUploadService {
         DuplicatePolicy effectiveCreatePolicy =
                 requestedPolicy == DuplicatePolicy.NEW_VERSION ? DuplicatePolicy.KEEP_BOTH : requestedPolicy;
         String resolvedName = fileLifecycleService.resolveDisplayName(
-                ownerUserId, sanitizedFilename, effectiveCreatePolicy == DuplicatePolicy.KEEP_BOTH);
+                ownerUserId, destinationFolderId, sanitizedFilename, effectiveCreatePolicy == DuplicatePolicy.KEEP_BOTH);
         PendingFileHandle pending = fileLifecycleService.createPendingFileAndVersion(
-                ownerUserId, resolvedName, expectedSize, validatedContentType, expectedSha256Hex);
+                ownerUserId, destinationFolderId, resolvedName, expectedSize, validatedContentType, expectedSha256Hex);
 
         UploadSessionEntity session = UploadSessionEntity.startSimpleUpload(
                 ownerUserId,

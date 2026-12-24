@@ -506,3 +506,18 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 
 - **Admin Users (`GET /api/v1/admin/users`):** extended with `status=PENDING_DELETION|PURGING|PURGED` filters plus `disabledAt`, `purgeAfter`, `purgeStartedAt`, `purgeCompletedAt`, `purgeAttempts`, and `purgeLastError`.
 - **Presigned URL limitation:** Previously issued short-lived presigned S3 GET URLs remain valid until their natural expiry; OBSTRIX revokes all new downloads, API access, sessions, and sharing links immediately.
+
+### Nested Folders & Directory Management (`FolderController` - `9`, Phase 12)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/folders/contents` | Session | Combined folders-first paginated listing (`folderId`, `q`, `sort`, `page`, `size`) with breadcrumbs. |
+| `POST` | `/api/v1/folders` | Session *(CSRF)* | Create root or nested folder (`{ name, parentFolderId? }`). Enforces NFC normalization, depth limit (`50`), file-vs-folder collision policy (`409 NAME_CONFLICT`). |
+| `GET` | `/api/v1/folders/trash` | Session | List top-level trashed folders (`deleted_by_folder_id IS NULL`) with affected counts. |
+| `GET` | `/api/v1/folders/{folderId}` | Session | Folder metadata + ordered root-to-current breadcrumbs. |
+| `GET` | `/api/v1/folders/{folderId}/properties` | Session | On-demand recursive subfolder/file counts and logical active file size (excludes historical/trashed/quarantined/reserved bytes). |
+| `PATCH` | `/api/v1/folders/{folderId}` | Session *(CSRF)* | Rename folder (`{ name }`, optional `If-Match` optimistic lock). |
+| `DELETE` | `/api/v1/folders/{folderId}` | Session *(CSRF)* | Move folder subtree to recycle bin, revoke affected share links, record `deleted_by_folder_id` provenance. |
+| `POST` | `/api/v1/folders/{folderId}/restore` | Session *(CSRF)* | Restore folder subtree (never resurrects independently deleted descendants; restores to root if parent removed; suffixes on name conflict). |
+| `DELETE` | `/api/v1/folders/{folderId}/permanent` | Session *(CSRF)* | Transition subtree to `PENDING_PURGE`, enqueue durable `OBJECT_CLEANUP` jobs (`202 Accepted`). |
+
+- **Upload integration:** `POST /api/v1/files` accepts optional `X-Folder-Id` UUID header; `POST /api/v1/uploads/multipart` accepts optional `folderId` JSON field. Finalization re-checks ancestor folder availability (`409 DESTINATION_FOLDER_UNAVAILABLE`, never silently redirects to root).

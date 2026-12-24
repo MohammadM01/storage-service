@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useMatch } from "react-router-dom";
 import { UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,13 +21,15 @@ interface UploadDialogProps {
 
 export function UploadDialog({ open, onOpenChange }: UploadDialogProps) {
   const { enqueueFiles } = useUploads();
+  const folderMatch = useMatch("/folders/:folderId");
+  const currentFolderId = folderMatch?.params.folderId ?? null;
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [duplicatePolicy, setDuplicatePolicy] = useState<DuplicatePolicy>("KEEP_BOTH");
 
   const handleFiles = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    enqueueFiles(Array.from(fileList), duplicatePolicy);
+    enqueueFiles(Array.from(fileList), duplicatePolicy, currentFolderId);
     onOpenChange(false);
   };
 

@@ -3,6 +3,7 @@ package com.objectstorage.sharing;
 import com.objectstorage.activity.ActivityEventType;
 import com.objectstorage.activity.ActivityService;
 import com.objectstorage.common.exception.ApiException;
+import com.objectstorage.file.FolderHierarchyService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,6 +42,7 @@ public class ShareService {
 
     private final JdbcTemplate jdbcTemplate;
     private final ActivityService activityService;
+    private final FolderHierarchyService folderHierarchyService;
     private final Clock clock;
     private final String publicBaseUrl;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -49,11 +51,13 @@ public class ShareService {
 
     ShareService(JdbcTemplate jdbcTemplate,
                  ActivityService activityService,
+                 FolderHierarchyService folderHierarchyService,
                  Clock clock,
                  @Value("${app.sharing.public-base-url:http://localhost:5174}") String publicBaseUrl,
                  @Value("${malware.scan.enabled:true}") boolean malwareScanEnabled) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
         this.activityService = Objects.requireNonNull(activityService);
+        this.folderHierarchyService = Objects.requireNonNull(folderHierarchyService);
         this.clock = Objects.requireNonNull(clock);
         String trimmed = publicBaseUrl != null ? publicBaseUrl.trim() : "";
         this.publicBaseUrl = trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
@@ -321,6 +325,7 @@ public class ShareService {
                     u.account_status,
                     u.approval_status,
                     f.file_id,
+                    f.folder_id,
                     f.display_name,
                     f.file_state,
                     fv.version_id,
@@ -342,6 +347,7 @@ public class ShareService {
                         rs.getString("account_status"),
                         rs.getString("approval_status"),
                         rs.getObject("file_id", UUID.class),
+                        rs.getObject("folder_id", UUID.class),
                         rs.getString("display_name"),
                         rs.getString("file_state"),
                         rs.getObject("version_id", UUID.class),
@@ -360,19 +366,21 @@ public class ShareService {
         boolean revoked = r[1] != null;
         Instant expiresAt = (Instant) r[2];
         boolean ownerActive = "ACTIVE".equals(r[3]) && "APPROVED".equals(r[4]);
-        boolean fileActive = "ACTIVE".equals(r[7]);
-        String verState = (String) r[12];
+        UUID folderId = (UUID) r[6];
+        boolean fileActive = "ACTIVE".equals(r[8])
+                && folderHierarchyService.isFolderChainActive((UUID) r[0], folderId);
+        String verState = (String) r[13];
         // A SUPERSEDED but still retained version REMAINS accessible through its valid pinned link!
         boolean versionRetained = "ACTIVE".equals(verState) || "SUPERSEDED".equals(verState);
-        boolean scanClean = !malwareScanEnabled || "CLEAN".equals(r[13]);
+        boolean scanClean = !malwareScanEnabled || "CLEAN".equals(r[14]);
 
         if (revoked || !now.isBefore(expiresAt) || !ownerActive || !fileActive || !versionRetained || !scanClean) {
             throw shareUnavailable();
         }
 
         return new PublicDownloadTarget(
-                (UUID) r[0], (UUID) r[5], (UUID) r[8], (String) r[6],
-                (String) r[9], (String) r[10], (Long) r[11], expiresAt);
+                (UUID) r[0], (UUID) r[5], (UUID) r[9], (String) r[7],
+                (String) r[10], (String) r[11], (Long) r[12], expiresAt);
     }
 
     private static Duration parseExpiry(String raw) {

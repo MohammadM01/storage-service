@@ -38,6 +38,12 @@ class FileEntity {
     @Column(name = "owner_user_id", nullable = false, updatable = false)
     private UUID ownerUserId;
 
+    @Column(name = "folder_id")
+    private UUID folderId;
+
+    @Column(name = "deleted_by_folder_id")
+    private UUID deletedByFolderId;
+
     @Column(name = "display_name", nullable = false)
     private String displayName;
 
@@ -66,9 +72,11 @@ class FileEntity {
         // Required by JPA specification.
     }
 
-    private FileEntity(UUID fileId, UUID ownerUserId, String displayName, Instant createdAt) {
+    private FileEntity(UUID fileId, UUID ownerUserId, UUID folderId, String displayName, Instant createdAt) {
         this.fileId = Objects.requireNonNull(fileId, "fileId must not be null");
         this.ownerUserId = Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
+        this.folderId = folderId;
+        this.deletedByFolderId = null;
         this.displayName = validateDisplayName(displayName);
         this.fileState = FileState.PENDING_CREATION;
         this.deletedAt = null;
@@ -79,7 +87,11 @@ class FileEntity {
     }
 
     static FileEntity createPending(UUID ownerUserId, String displayName, Instant createdAt) {
-        return new FileEntity(UUID.randomUUID(), ownerUserId, displayName, createdAt);
+        return new FileEntity(UUID.randomUUID(), ownerUserId, null, displayName, createdAt);
+    }
+
+    static FileEntity createPending(UUID ownerUserId, UUID folderId, String displayName, Instant createdAt) {
+        return new FileEntity(UUID.randomUUID(), ownerUserId, folderId, displayName, createdAt);
     }
 
     // --- Guarded Lifecycle Transitions ---
@@ -144,7 +156,12 @@ class FileEntity {
         this.fileState = FileState.ACTIVE;
         this.deletedAt = null;
         this.purgeAfter = null;
+        this.deletedByFolderId = null;
         this.updatedAt = ts;
+    }
+
+    void moveToRoot() {
+        this.folderId = null;
     }
 
     void beginPurge(Instant startedAt) {
@@ -202,6 +219,14 @@ class FileEntity {
 
     UUID getOwnerUserId() {
         return ownerUserId;
+    }
+
+    UUID getFolderId() {
+        return folderId;
+    }
+
+    UUID getDeletedByFolderId() {
+        return deletedByFolderId;
     }
 
     String getDisplayName() {

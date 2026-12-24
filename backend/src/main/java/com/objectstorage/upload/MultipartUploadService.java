@@ -111,8 +111,24 @@ public class MultipartUploadService {
             UUID targetFileId,
             String ifMatchHeader,
             String idempotencyKey,
-            Integer requestedPartSizeBytes
+            Integer requestedPartSizeBytes,
+            UUID destinationFolderId
     ) {
+        public InitiateCommand(
+                UUID ownerUserId,
+                String rawFilename,
+                long expectedSizeBytes,
+                String expectedSha256Hex,
+                String declaredContentType,
+                String duplicatePolicyRaw,
+                UUID targetFileId,
+                String ifMatchHeader,
+                String idempotencyKey,
+                Integer requestedPartSizeBytes) {
+            this(ownerUserId, rawFilename, expectedSizeBytes, expectedSha256Hex,
+                    declaredContentType, duplicatePolicyRaw, targetFileId, ifMatchHeader,
+                    idempotencyKey, requestedPartSizeBytes, null);
+        }
     }
 
     public record PartSummaryDto(
@@ -324,18 +340,22 @@ public class MultipartUploadService {
                     expectedLockVer = pendingVer.expectedLockVersion();
                     isReplacement = true;
                 } else {
-                    displayName = fileLifecycleService.resolveDisplayName(cmd.ownerUserId(), sanitizedFilename, false);
+                    displayName = fileLifecycleService.resolveDisplayName(
+                            cmd.ownerUserId(), cmd.destinationFolderId(), sanitizedFilename, false);
                     var pendingFile = fileLifecycleService.createPendingFileAndVersion(
-                            cmd.ownerUserId(), displayName, cmd.expectedSizeBytes(), normalizedContentType, expectedSha);
+                            cmd.ownerUserId(), cmd.destinationFolderId(), displayName,
+                            cmd.expectedSizeBytes(), normalizedContentType, expectedSha);
                     fileId = pendingFile.fileId();
                     versionId = pendingFile.versionId();
                     objectKey = pendingFile.objectKey();
                 }
             } else {
                 displayName = fileLifecycleService.resolveDisplayName(
-                        cmd.ownerUserId(), sanitizedFilename, policy == DuplicatePolicy.KEEP_BOTH);
+                        cmd.ownerUserId(), cmd.destinationFolderId(), sanitizedFilename,
+                        policy == DuplicatePolicy.KEEP_BOTH);
                 var pendingFile = fileLifecycleService.createPendingFileAndVersion(
-                        cmd.ownerUserId(), displayName, cmd.expectedSizeBytes(), normalizedContentType, expectedSha);
+                        cmd.ownerUserId(), cmd.destinationFolderId(), displayName,
+                        cmd.expectedSizeBytes(), normalizedContentType, expectedSha);
                 fileId = pendingFile.fileId();
                 versionId = pendingFile.versionId();
                 objectKey = pendingFile.objectKey();

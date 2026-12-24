@@ -16,6 +16,7 @@ import { ACTIVITY_QUERY_KEY } from "@/features/activity/api";
 import { ADMIN_QUERY_KEY } from "@/features/admin/api";
 import { useAuth } from "@/features/auth/AuthContext";
 import { FILES_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from "@/features/files/api";
+import { FOLDERS_QUERY_KEY } from "@/features/files/foldersApi";
 import type { FileUploadResponse } from "@/features/files/types";
 import { QUOTA_QUERY_KEY } from "@/features/quota/api";
 import {
@@ -59,7 +60,7 @@ interface UploadContextValue {
   resumableSessions: ResumableSessionSummary[];
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
-  enqueueFiles: (files: File[], duplicatePolicy: DuplicatePolicy) => void;
+  enqueueFiles: (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => void;
   enqueueNewVersion: (
     file: File,
     targetFileId: string,
@@ -163,6 +164,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const invalidateAfterChange = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: VERSION_HISTORY_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ["files", "detail"] }),
       queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
@@ -208,6 +210,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       };
       if (!item.targetFileId) {
         headers["X-Duplicate-Policy"] = item.duplicatePolicy;
+        if (item.destinationFolderId) {
+          headers["X-Folder-Id"] = item.destinationFolderId;
+        }
       } else if (item.ifMatch) {
         headers["If-Match"] = item.ifMatch;
       }
@@ -407,6 +412,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             contentType: item.file.type || undefined,
             duplicatePolicy: item.duplicatePolicy,
             targetFileId: item.targetFileId,
+            folderId: item.destinationFolderId ?? undefined,
             ifMatch: item.ifMatch,
             idempotencyKey: item.idempotencyKey,
             partSizeBytes: DEFAULT_MULTIPART_PART_SIZE_BYTES,
@@ -801,40 +807,44 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     }
   }, [items, startItem]);
 
-  const enqueueFiles = useCallback((files: File[], duplicatePolicy: DuplicatePolicy) => {
-    if (files.length === 0) return;
-    const newItems: UploadQueueItem[] = [];
+  const enqueueFiles = useCallback(
+    (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => {
+      if (files.length === 0) return;
+      const newItems: UploadQueueItem[] = [];
 
-    for (const file of files) {
-      const validationError = validateUploadFile(file);
-      const id = generateIdempotencyKey();
-      const mode =
-        directOnlyTransfersRef.current || file.size > MAX_SIMPLE_UPLOAD_BYTES ? "MULTIPART" : "SIMPLE";
-      newItems.push({
-        id,
-        file,
-        mode,
-        duplicatePolicy,
-        idempotencyKey: generateIdempotencyKey(),
-        status: validationError ? "failed" : "queued",
-        progress: 0,
-        uploadedBytes: 0,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        errorMessage: validationError ?? undefined,
-        errorCode: validationError ? "CLIENT_VALIDATION" : undefined,
-        retryable: !validationError,
-      });
-    }
+      for (const file of files) {
+        const validationError = validateUploadFile(file);
+        const id = generateIdempotencyKey();
+        const mode =
+          directOnlyTransfersRef.current || file.size > MAX_SIMPLE_UPLOAD_BYTES ? "MULTIPART" : "SIMPLE";
+        newItems.push({
+          id,
+          file,
+          mode,
+          duplicatePolicy,
+          destinationFolderId: destinationFolderId ?? null,
+          idempotencyKey: generateIdempotencyKey(),
+          status: validationError ? "failed" : "queued",
+          progress: 0,
+          uploadedBytes: 0,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          errorMessage: validationError ?? undefined,
+          errorCode: validationError ? "CLIENT_VALIDATION" : undefined,
+          retryable: !validationError,
+        });
+      }
 
-    setItems((prev) => [...newItems, ...prev]);
-    setDrawerOpen(true);
+      setItems((prev) => [...newItems, ...prev]);
+      setDrawerOpen(true);
 
-    const rejected = newItems.filter((it) => it.status === "failed").length;
-    if (rejected > 0 && rejected < newItems.length) {
-      toast.warning(`${rejected} file(s) skipped due to type or size restrictions.`);
-    }
-  }, []);
+      const rejected = newItems.filter((it) => it.status === "failed").length;
+      if (rejected > 0 && rejected < newItems.length) {
+        toast.warning(`${rejected} file(s) skipped due to type or size restrictions.`);
+      }
+    },
+    []
+  );
 
   const enqueueNewVersion = useCallback(
     (file: File, targetFileId: string, targetDisplayName: string, ifMatch?: string) => {

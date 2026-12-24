@@ -69,6 +69,7 @@ class FileUploadController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
             @RequestHeader(value = "X-Content-SHA256", required = false) String expectedSha256Header,
             @RequestHeader(value = "X-Content-Type", required = false) String declaredContentTypeHeader,
+            @RequestHeader(value = "X-Folder-Id", required = false) String folderIdHeader,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
         rejectIfDirectOnlyMode();
@@ -76,6 +77,16 @@ class FileUploadController {
                 "upload:simple:user:" + principal.userId(), MAX_UPLOAD_INITS_PER_MIN, UPLOAD_INIT_WINDOW);
         if (!limit.allowed()) {
             throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
+
+        UUID destinationFolderId = null;
+        if (folderIdHeader != null && !folderIdHeader.isBlank()) {
+            try {
+                destinationFolderId = UUID.fromString(folderIdHeader.trim());
+            } catch (IllegalArgumentException ex) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-folder-id",
+                        "Invalid Folder ID", "X-Folder-Id must be a valid UUID.", "INVALID_FOLDER_ID");
+            }
         }
 
         long contentLength = request.getContentLengthLong();
@@ -93,7 +104,8 @@ class FileUploadController {
                         idempotencyKeyHeader,
                         expectedSha256Header,
                         declaredType,
-                        request.getInputStream()));
+                        request.getInputStream(),
+                        destinationFolderId));
 
         FileUploadResponse body = result.response();
         URI location = URI.create("/api/v1/files/" + body.fileId());

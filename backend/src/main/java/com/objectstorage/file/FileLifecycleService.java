@@ -47,6 +47,7 @@ public class FileLifecycleService {
 
     private final FileRepository fileRepository;
     private final FileVersionRepository versionRepository;
+    private final FolderHierarchyService folderHierarchyService;
     private final QuotaService quotaService;
     private final CleanupJobScheduler cleanupJobScheduler;
     private final ActivityService activityService;
@@ -57,6 +58,7 @@ public class FileLifecycleService {
 
     FileLifecycleService(FileRepository fileRepository,
                          FileVersionRepository versionRepository,
+                         FolderHierarchyService folderHierarchyService,
                          QuotaService quotaService,
                          CleanupJobScheduler cleanupJobScheduler,
                          ActivityService activityService,
@@ -66,6 +68,7 @@ public class FileLifecycleService {
                          @org.springframework.beans.factory.annotation.Value("${malware.scan.enabled:true}") boolean malwareScanEnabled) {
         this.fileRepository = Objects.requireNonNull(fileRepository);
         this.versionRepository = Objects.requireNonNull(versionRepository);
+        this.folderHierarchyService = Objects.requireNonNull(folderHierarchyService);
         this.quotaService = Objects.requireNonNull(quotaService);
         this.cleanupJobScheduler = Objects.requireNonNull(cleanupJobScheduler);
         this.activityService = Objects.requireNonNull(activityService);
@@ -230,9 +233,15 @@ public class FileLifecycleService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public String resolveDisplayName(UUID ownerUserId, String sanitizedName, boolean keepBoth) {
+        return resolveDisplayName(ownerUserId, null, sanitizedName, keepBoth);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String resolveDisplayName(UUID ownerUserId, UUID folderId, String sanitizedName, boolean keepBoth) {
         Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
         Objects.requireNonNull(sanitizedName, "sanitizedName must not be null");
-        if (!fileRepository.existsActiveByOwnerAndDisplayNameIgnoreCase(ownerUserId, sanitizedName)) {
+        folderHierarchyService.lockDirectory(ownerUserId, folderId);
+        if (!isDirectoryEntryNameTaken(ownerUserId, folderId, sanitizedName)) {
             return sanitizedName;
         }
         if (!keepBoth) {
@@ -240,11 +249,30 @@ public class FileLifecycleService {
         }
         for (int suffix = 1; suffix <= MAX_SUFFIX_ATTEMPTS; suffix++) {
             String candidate = FilenameSanitizer.appendNumericSuffix(sanitizedName, suffix);
-            if (!fileRepository.existsActiveByOwnerAndDisplayNameIgnoreCase(ownerUserId, candidate)) {
+            if (!isDirectoryEntryNameTaken(ownerUserId, folderId, candidate)) {
                 return candidate;
             }
         }
         throw duplicateFilenameConflict();
+    }
+
+    private boolean isDirectoryEntryNameTaken(UUID ownerUserId, UUID folderId, String displayName) {
+        if (fileRepository.existsActiveByOwnerAndFolderAndDisplayNameIgnoreCase(ownerUserId, folderId, displayName)) {
+            return true;
+        }
+        String norm = displayName.toLowerCase(Locale.ROOT);
+        Long folderMatches = folderId == null
+                ? jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM folders WHERE owner_user_id = ? AND folder_state = 'ACTIVE' AND parent_folder_id IS NULL AND normalized_name = ?",
+                        Long.class, ownerUserId, norm)
+                : jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM folders WHERE owner_user_id = ? AND folder_state = 'ACTIVE' AND parent_folder_id = ? AND normalized_name = ?",
+                        Long.class, ownerUserId, folderId, norm);
+        return folderMatches != null && folderMatches > 0L;
+    }
+
+    public boolean isDestinationFolderActive(UUID ownerUserId, UUID folderId) {
+        return folderHierarchyService.isFolderChainActive(ownerUserId, folderId);
     }
 
     /**
@@ -258,8 +286,25 @@ public class FileLifecycleService {
                                                          long expectedSizeBytes,
                                                          String contentType,
                                                          String expectedSha256Hex) {
+        return createPendingFileAndVersion(ownerUserId, null, displayName, expectedSizeBytes, contentType, expectedSha256Hex);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PendingFileHandle createPendingFileAndVersion(UUID ownerUserId,
+                                                         UUID folderId,
+                                                         String displayName,
+                                                         long expectedSizeBytes,
+                                                         String contentType,
+                                                         String expectedSha256Hex) {
+        folderHierarchyService.lockDirectory(ownerUserId, folderId);
+        if (folderId != null && !folderHierarchyService.isFolderChainActive(ownerUserId, folderId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted or is no longer available.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         Instant now = nowMicros();
-        FileEntity file = FileEntity.createPending(ownerUserId, displayName, now);
+        FileEntity file = FileEntity.createPending(ownerUserId, folderId, displayName, now);
         file = fileRepository.saveAndFlush(file);
 
         UUID versionId = UUID.randomUUID();
@@ -305,6 +350,12 @@ public class FileLifecycleService {
                                                    String verifiedSha256Hex) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file record not found"));
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted while the upload was in progress.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         FileVersionEntity version = versionRepository.findByVersionIdAndOwnerUserId(versionId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file version record not found"));
 
@@ -330,6 +381,12 @@ public class FileLifecycleService {
                                  String reasonCode) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file record not found"));
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted while the upload was in progress.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         FileVersionEntity version = versionRepository.findByVersionIdAndOwnerUserId(versionId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file version record not found"));
 
@@ -363,6 +420,7 @@ public class FileLifecycleService {
     public FileMetadataDto getActiveFileMetadata(UUID ownerUserId, UUID fileId) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
+                .filter(f -> folderHierarchyService.isFolderChainActive(ownerUserId, f.getFolderId()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         List<FileVersionEntity> visible = versionRepository.findVisibleHistoryByFileIdAndOwnerUserId(fileId, ownerUserId);
         FileVersionEntity active = visible.stream()
@@ -422,6 +480,7 @@ public class FileLifecycleService {
     public FileDownloadRef getActiveDownloadInfo(UUID ownerUserId, UUID fileId) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
+                .filter(f -> folderHierarchyService.isFolderChainActive(ownerUserId, f.getFolderId()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         FileVersionEntity active = versionRepository.findActiveByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(v -> !malwareScanEnabled || "CLEAN".equals(v.getScanStatus()))
@@ -531,9 +590,11 @@ public class FileLifecycleService {
         }
 
         boolean sameIgnoreCase = file.getDisplayName().equalsIgnoreCase(validatedName);
-        if (!sameIgnoreCase
-                && fileRepository.existsActiveByOwnerAndDisplayNameIgnoreCase(ownerUserId, validatedName)) {
-            throw duplicateFilenameConflict();
+        if (!sameIgnoreCase) {
+            folderHierarchyService.lockDirectory(ownerUserId, file.getFolderId());
+            if (isDirectoryEntryNameTaken(ownerUserId, file.getFolderId(), validatedName)) {
+                throw duplicateFilenameConflict();
+            }
         }
 
         file.rename(validatedName, monotonic(file.getUpdatedAt()));
@@ -542,7 +603,9 @@ public class FileLifecycleService {
         } catch (ObjectOptimisticLockingFailureException ex) {
             throw preconditionFailed();
         } catch (DataIntegrityViolationException ex) {
-            if (isUniqueConstraint(ex, "uq_files_active_owner_lower_name")) {
+            if (isUniqueConstraint(ex, "uq_files_active_owner_root_name")
+                    || isUniqueConstraint(ex, "uq_files_active_owner_folder_name")
+                    || isUniqueConstraint(ex, "uq_files_active_owner_lower_name")) {
                 throw duplicateFilenameConflict();
             }
             throw ex;
@@ -614,7 +677,7 @@ public class FileLifecycleService {
 
         Long totalBoxed = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM files
-                WHERE owner_user_id = ? AND file_state = 'SOFT_DELETED'
+                WHERE owner_user_id = ? AND file_state = 'SOFT_DELETED' AND deleted_by_folder_id IS NULL
                 """, Long.class, ownerUserId);
         long total = totalBoxed != null ? totalBoxed : 0L;
         int totalPages = total == 0L ? 0 : (int) ((total + size - 1L) / size);
@@ -643,7 +706,7 @@ public class FileLifecycleService {
                     WHERE owner_user_id = ? AND version_state IN ('ACTIVE', 'SUPERSEDED')
                     GROUP BY file_id
                 ) vc ON vc.file_id = f.file_id
-                WHERE f.owner_user_id = ? AND f.file_state = 'SOFT_DELETED'
+                WHERE f.owner_user_id = ? AND f.file_state = 'SOFT_DELETED' AND f.deleted_by_folder_id IS NULL
                 ORDER BY f.purge_after ASC, f.file_id ASC
                 LIMIT ? OFFSET ?
                 """,
@@ -693,7 +756,16 @@ public class FileLifecycleService {
                     "TRASH_EXPIRED");
         }
 
-        String resolvedName = resolveDisplayName(ownerUserId, file.getDisplayName(), true);
+        if (file.getDeletedByFolderId() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "trashed-with-folder",
+                    "Restore Parent Folder",
+                    "This file was deleted as part of a folder. Restore the parent folder to recover it.",
+                    "TRASHED_WITH_PARENT_FOLDER");
+        }
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            file.moveToRoot();
+        }
+        String resolvedName = resolveDisplayName(ownerUserId, file.getFolderId(), file.getDisplayName(), true);
         List<FileVersionEntity> visible =
                 versionRepository.findVisibleHistoryByFileIdAndOwnerUserId(fileId, ownerUserId);
         long activeBytes = 0L;
@@ -712,7 +784,9 @@ public class FileLifecycleService {
         } catch (ObjectOptimisticLockingFailureException ex) {
             throw preconditionFailed();
         } catch (DataIntegrityViolationException ex) {
-            if (isUniqueConstraint(ex, "uq_files_active_owner_lower_name")) {
+            if (isUniqueConstraint(ex, "uq_files_active_owner_root_name")
+                    || isUniqueConstraint(ex, "uq_files_active_owner_folder_name")
+                    || isUniqueConstraint(ex, "uq_files_active_owner_lower_name")) {
                 throw duplicateFilenameConflict();
             }
             throw ex;
@@ -858,6 +932,7 @@ public class FileLifecycleService {
     public VersionHistoryDto getVersionHistory(UUID ownerUserId, UUID fileId) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
+                .filter(f -> folderHierarchyService.isFolderChainActive(ownerUserId, f.getFolderId()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         List<FileVersionEntity> visible =
                 versionRepository.findVisibleHistoryByFileIdAndOwnerUserId(fileId, ownerUserId);
@@ -884,6 +959,7 @@ public class FileLifecycleService {
     public FileDownloadRef getDownloadInfoForVersion(UUID ownerUserId, UUID fileId, UUID versionId) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
+                .filter(f -> folderHierarchyService.isFolderChainActive(ownerUserId, f.getFolderId()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         FileVersionEntity version = versionRepository.findByVersionIdAndOwnerUserId(versionId, ownerUserId)
                 .filter(v -> v.getFileId().equals(fileId))
@@ -913,6 +989,12 @@ public class FileLifecycleService {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
                 .orElseThrow(FileLifecycleService::fileNotFound);
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted while the version upload was in progress.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         if (expectedLock != null && !Objects.equals(file.getLockVersion(), expectedLock)) {
             throw preconditionFailed();
         }
@@ -953,6 +1035,12 @@ public class FileLifecycleService {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
                 .orElseThrow(FileLifecycleService::fileNotFound);
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted while the version upload was in progress.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         if (expectedLock != null && !Objects.equals(file.getLockVersion(), expectedLock)) {
             throw preconditionFailed();
         }
@@ -1007,6 +1095,12 @@ public class FileLifecycleService {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .filter(f -> f.getFileState() == FileState.ACTIVE)
                 .orElseThrow(FileLifecycleService::fileNotFound);
+        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
+                    "Destination Folder Unavailable",
+                    "The destination folder was deleted while the version upload was in progress.",
+                    "DESTINATION_FOLDER_UNAVAILABLE");
+        }
         if (file.getLockVersion() != expectedLockVersion) {
             throw preconditionFailed();
         }

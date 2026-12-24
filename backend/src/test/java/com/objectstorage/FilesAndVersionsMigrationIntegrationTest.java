@@ -100,7 +100,7 @@ class FilesAndVersionsMigrationIntegrationTest {
             assertEquals(expectedConstraints, findExistingConstraints(conn, expectedConstraints));
 
             Set<String> expectedIndexes = Set.of(
-                    "uq_files_active_owner_lower_name",
+                    "uq_files_active_owner_root_name",
                     "idx_files_active_owner_updated_at",
                     "idx_files_trash_owner_purge_after",
                     "idx_files_trash_purge_after",
@@ -161,9 +161,9 @@ class FilesAndVersionsMigrationIntegrationTest {
             insertFile(conn, UUID.randomUUID(), alice, "Report.pdf", "ACTIVE", null, null);
 
             // Exact and case-variant active duplicates for Alice rejected
-            expectConstraintViolation(conn, "23505", "uq_files_active_owner_lower_name",
+            expectConstraintViolation(conn, "23505", "uq_files_active_owner_root_name",
                     c -> insertFile(c, UUID.randomUUID(), alice, "Report.pdf", "ACTIVE", null, null));
-            expectConstraintViolation(conn, "23505", "uq_files_active_owner_lower_name",
+            expectConstraintViolation(conn, "23505", "uq_files_active_owner_root_name",
                     c -> insertFile(c, UUID.randomUUID(), alice, "report.pdf", "ACTIVE", null, null));
 
             // Identical filename for different owner allowed
@@ -178,7 +178,7 @@ class FilesAndVersionsMigrationIntegrationTest {
             insertFile(conn, UUID.randomUUID(), alice, "notes.txt", "ACTIVE", null, null);
 
             // Restoring the soft-deleted file with a conflicting active name fails at DB level
-            expectConstraintViolation(conn, "23505", "uq_files_active_owner_lower_name", c -> {
+            expectConstraintViolation(conn, "23505", "uq_files_active_owner_root_name", c -> {
                 try (PreparedStatement ps = c.prepareStatement(
                         "UPDATE files SET file_state = 'ACTIVE', deleted_at = NULL, purge_after = NULL " +
                                 "WHERE file_id = ?")) {
@@ -581,7 +581,7 @@ class FilesAndVersionsMigrationIntegrationTest {
         }
 
         runTwoConnectionConflictTest(
-                "uq_files_active_owner_lower_name",
+                "uq_files_active_owner_root_name",
                 conn -> insertFile(conn, UUID.randomUUID(), ownerId, "Concurrent.pdf", "ACTIVE", null, null),
                 conn -> insertFile(conn, UUID.randomUUID(), ownerId, "concurrent.pdf", "ACTIVE", null, null)
         );
