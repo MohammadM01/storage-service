@@ -16,11 +16,11 @@ export function Progress({ value, className, indicatorClassName, label }: Progre
       aria-valuemin={0}
       aria-valuemax={100}
       aria-label={label}
-      className={cn("relative h-2 w-full overflow-hidden rounded-full bg-secondary", className)}
+      className={cn("relative h-1.5 w-full overflow-hidden rounded-full bg-muted", className)}
     >
       <div
         className={cn(
-          "h-full rounded-full bg-primary transition-all duration-300 ease-out",
+          "h-full rounded-full bg-brand-turquoise transition-all duration-300 ease-out",
           indicatorClassName
         )}
         style={{ width: `${clamped}%` }}

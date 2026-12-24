@@ -153,8 +153,8 @@ export default function AdminSecurityPage() {
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="totalEvents" name="Total events" fill="#3B1D2A" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="highOrCritical" name="High / Critical" fill="#DC2626" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="totalEvents" name="Total events" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} maxBarSize={48} />
+                <Bar dataKey="highOrCritical" name="High / Critical" fill="var(--chart-tertiary)" radius={[6, 6, 0, 0]} maxBarSize={48} />
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -7,7 +7,7 @@ import {
   ClipboardPaste,
   Copy,
   Download,
-  Folder,
+  Eye,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { EmptyVaultIllustration } from "@/components/EmptyVaultIllustration";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,6 +62,10 @@ import { QUOTA_QUERY_KEY } from "@/features/quota/api";
 import { ShareDialog, type ShareTarget } from "@/features/shares/ShareDialog";
 import { useUploads } from "@/features/uploads/UploadContext";
 import { ACCEPT_ATTRIBUTE, SORT_OPTIONS, type SortOptionValue } from "@/lib/constants";
+import {
+  cancelFolderPrefetch,
+  scheduleFolderPrefetch,
+} from "@/lib/prefetch";
 import { toApiClientError } from "@/lib/errors";
 import { formatBytes, formatDateTime, formatRelativeDate, getFileExtension } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -88,8 +93,9 @@ import {
 } from "./FolderDialogs";
 import { DeleteFileDialog } from "./DeleteFileDialog";
 import { useFileClipboard, type ClipboardItem } from "./FileClipboardContext";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { FileDetailsDrawer } from "./FileDetailsDrawer";
-import { FileTypeIcon } from "./FileTypeIcon";
+import { FileTypeIcon, FolderIconSvg } from "./FileTypeIcon";
 import { MoveCopyDialog } from "./MoveCopyDialog";
 import { useOperationProgress } from "./OperationProgressContext";
 import {
@@ -124,6 +130,7 @@ export function FilesPage() {
   const { enqueueFiles, enqueueNewVersion } = useUploads();
   const outletCtx = useOutletContext<AppOutletContext | null>();
   const { clipboard, setCut, setCopy, clearClipboard, isCut } = useFileClipboard();
+  const { openPreview, isOpen: previewOpen } = useFilePreview();
   const { trackOperation } = useOperationProgress();
   const newVersionInputRef = useRef<HTMLInputElement>(null);
   const newVersionTargetRef = useRef<FileListItem | null>(null);
@@ -210,7 +217,10 @@ export function FilesPage() {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [...FOLDERS_QUERY_KEY, "contents", currentFolderId, { page, size: PAGE_SIZE, sort, q: debouncedQuery }],
     queryFn: () => listDirectoryContents({ folderId: currentFolderId, page, size: PAGE_SIZE, sort, q: debouncedQuery }),
-    placeholderData: (prev) => prev,
+    // Keep previous rows strictly within the SAME folder (pagination/sort) — never flash Folder A's files in Folder B!
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey?.[2] === currentFolderId ? prev : undefined,
+    staleTime: 60_000,
   });
 
   const refreshDirectory = async () => {
@@ -474,6 +484,57 @@ export function FilesPage() {
     updatedAt: entry.updatedAt,
   });
 
+  const handleOpenPreview = (target: FileListItem) => {
+    const fileEntries = (data?.items ?? []).filter((e) => e.entryType === "FILE");
+    const previewItems = fileEntries.map((e) => ({
+      id: e.id,
+      displayName: e.displayName,
+      contentType: e.contentType ?? "application/octet-stream",
+      sizeBytes: e.sizeBytes ?? 0,
+      updatedAt: e.updatedAt,
+      source: "cloud" as const,
+    }));
+    const idx = fileEntries.findIndex((e) => e.id === target.fileId);
+    openPreview(previewItems, Math.max(0, idx));
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || previewOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "BUTTON" ||
+          target.tagName === "A" ||
+          target.isContentEditable ||
+          target.closest("[role='dialog']"))
+      ) {
+        return;
+      }
+      if (selectedKeys.size !== 1) return;
+      const [soleKey] = Array.from(selectedKeys);
+      if (!soleKey.startsWith("FILE:")) return;
+      const fileId = soleKey.slice(5);
+      const match = (data?.items ?? []).find((x) => x.entryType === "FILE" && x.id === fileId);
+      if (!match) return;
+      e.preventDefault();
+      handleOpenPreview({
+        fileId: match.id,
+        displayName: match.displayName,
+        contentType: match.contentType ?? "application/octet-stream",
+        sizeBytes: match.sizeBytes ?? 0,
+        versionCount: match.versionCount ?? 1,
+        lockVersion: match.lockVersion,
+        updatedAt: match.updatedAt,
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const handleOpenDetails = (file: FileListItem) => {
     setSelectedFile(file);
     setDetailsOpen(true);
@@ -719,10 +780,12 @@ export function FilesPage() {
       onDrop={handlePageDrop}
     >
       {dragOverlay && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-[2px]">
-          <div className="rounded-xl border border-dashed border-primary bg-card px-10 py-8 text-center shadow-lg">
-            <EmptyVaultIllustration className="mx-auto h-20 w-32" />
-            <p className="mt-3 text-base font-medium text-foreground">Drop files or folders to upload</p>
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-[3px]">
+          <div className="rounded-2xl border-2 border-dashed border-brand-turquoise bg-card px-10 py-8 text-center shadow-panel">
+            <EmptyVaultIllustration variant="files" className="mx-auto h-22 w-36" />
+            <p className="mt-3 font-display text-[17px] font-semibold text-foreground">
+              Drop files or folders to upload
+            </p>
             <p className="mt-1 text-xs text-muted-foreground">
               Nested directories are preserved and previewed before uploading
             </p>
@@ -733,28 +796,30 @@ export function FilesPage() {
       {/* Workspace heading & breadcrumbs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <nav aria-label="Breadcrumb" className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-            <Link to="/" className="hover:text-foreground hover:underline font-medium">
-              My Files
-            </Link>
-            {visibleCrumbs.map((crumb, idx) => (
-              <span key={`${crumb.folderId}-${idx}`} className="inline-flex items-center gap-1">
-                <ChevronRight className="h-3 w-3 shrink-0" />
-                {crumb.folderId === "__ellipsis__" ? (
-                  <span>…</span>
-                ) : crumb.folderId === currentFolderId ? (
-                  <span className="font-medium text-foreground truncate max-w-[160px]">{crumb.displayName}</span>
-                ) : (
-                  <Link
-                    to={`/folders/${crumb.folderId}`}
-                    className="hover:text-foreground hover:underline truncate max-w-[140px]"
-                  >
-                    {crumb.displayName}
-                  </Link>
-                )}
-              </span>
-            ))}
-          </nav>
+          {breadcrumbs.length > 0 && (
+            <nav aria-label="Breadcrumb" className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+              <Link to="/" className="hover:text-foreground hover:underline font-medium">
+                My Files
+              </Link>
+              {visibleCrumbs.map((crumb, idx) => (
+                <span key={`${crumb.folderId}-${idx}`} className="inline-flex items-center gap-1">
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                  {crumb.folderId === "__ellipsis__" ? (
+                    <span>…</span>
+                  ) : crumb.folderId === currentFolderId ? (
+                    <span className="font-medium text-foreground truncate max-w-[160px]">{crumb.displayName}</span>
+                  ) : (
+                    <Link
+                      to={`/folders/${crumb.folderId}`}
+                      className="hover:text-foreground hover:underline truncate max-w-[140px]"
+                    >
+                      {crumb.displayName}
+                    </Link>
+                  )}
+                </span>
+              ))}
+            </nav>
+          )}
           <h1 className="text-[28px] font-semibold tracking-[-0.03em] leading-tight text-foreground truncate">
             {currentTitle}
           </h1>
@@ -1041,47 +1106,55 @@ export function FilesPage() {
         </div>
       )}
 
-      {/* Empty state (single functional dropzone; no competing second upload button) */}
+      {/* Empty state — calm, spacious, custom SVG illustration */}
       {!isLoading && !isError && items.length === 0 && (
-        <div
-          onClick={() => {
-            if (!hasSearch) outletCtx?.openUploadDialog?.();
-          }}
-          role={hasSearch ? undefined : "button"}
-          tabIndex={hasSearch ? undefined : 0}
-          onKeyDown={(e) => {
-            if (!hasSearch && (e.key === "Enter" || e.key === " ")) {
-              e.preventDefault();
-              outletCtx?.openUploadDialog?.();
-            }
-          }}
-          className={cn(
-            "flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-card/50 px-6 py-16 text-center transition-colors",
-            !hasSearch && "hover:border-primary/60 hover:bg-card cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          )}
-        >
-          <EmptyVaultIllustration className="h-28 w-44" />
-          <h2 className="mt-5 text-lg font-medium tracking-[-0.01em] text-foreground">
-            {hasSearch ? "No matching files" : "Your vault is empty"}
-          </h2>
-          <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">
-            {hasSearch
-              ? `No files matched "${debouncedQuery}".`
-              : "Upload your first file or drag it here to get started."}
-          </p>
-          {hasSearch && (
-            <Button variant="outline" size="sm" className="mt-5" onClick={() => setSearchInput("")}>
-              Clear search
-            </Button>
-          )}
-        </div>
+        <EmptyState
+          variant={hasSearch ? "search" : currentFolderId ? "folder" : "files"}
+          title={
+            hasSearch
+              ? "No matching items"
+              : currentFolderId
+                ? "This folder is empty"
+                : "Your workspace is ready"
+          }
+          description={
+            hasSearch
+              ? `No files or folders matched "${debouncedQuery}".`
+              : "Upload files or drag and drop an entire folder anywhere on this page."
+          }
+          action={
+            hasSearch ? (
+              <Button variant="outline" size="sm" onClick={() => setSearchInput("")}>
+                Clear search
+              </Button>
+            ) : (
+              <>
+                <Button size="sm" onClick={() => outletCtx?.openUploadDialog?.()}>
+                  <UploadCloud className="h-4 w-4" />
+                  Upload files
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setCreateFolderError(null);
+                    setCreateFolderOpen(true);
+                  }}
+                >
+                  <FolderPlus className="h-4 w-4" />
+                  New folder
+                </Button>
+              </>
+            )
+          }
+        />
       )}
 
       {/* List view */}
       {!isLoading && !isError && items.length > 0 && viewMode === "list" && (
         <div
           className={cn(
-            "overflow-hidden rounded-xl border border-border bg-card transition-opacity duration-150",
+            "overflow-hidden rounded-2xl border border-border bg-card shadow-card transition-opacity duration-150",
             isFetching && "opacity-75"
           )}
         >
@@ -1141,6 +1214,8 @@ export function FilesPage() {
                         <td className="px-3 py-2.5 max-w-0">
                           <button
                             type="button"
+                            onMouseEnter={() => scheduleFolderPrefetch(entry.id, queryClient)}
+                            onMouseLeave={() => cancelFolderPrefetch(entry.id)}
                             onClick={(e) => {
                               if (e.ctrlKey || e.metaKey || e.shiftKey) {
                                 handleSelectionClick(entry, idx, items, { shiftKey: e.shiftKey, toggle: true });
@@ -1151,9 +1226,7 @@ export function FilesPage() {
                             onDoubleClick={() => navigate(`/folders/${entry.id}`)}
                             className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
                           >
-                            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                              <Folder className="h-4.5 w-4.5" strokeWidth={1.75} />
-                            </span>
+                            <FolderIconSvg className="h-7 w-8" />
                             <div className="min-w-0 flex-1">
                               <p
                                 className="truncate text-[14px] font-medium text-foreground group-hover:text-primary transition-colors"
@@ -1300,6 +1373,7 @@ export function FilesPage() {
                             }
                             handleOpenDetails(file);
                           }}
+                          onDoubleClick={() => handleOpenPreview(file)}
                           className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
                         >
                           <FileTypeIcon filename={file.displayName} contentType={file.contentType} />
@@ -1331,6 +1405,17 @@ export function FilesPage() {
                             type="button"
                             variant="ghost"
                             size="icon-sm"
+                            aria-label={`Preview file ${file.displayName}`}
+                            title="Preview"
+                            onClick={() => handleOpenPreview(file)}
+                            className="h-7 w-7 text-muted-foreground opacity-60 hover:text-foreground group-hover:opacity-100"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
                             aria-label={entry.starred ? `Unstar file ${file.displayName}` : `Star file ${file.displayName}`}
                             onClick={() => void handleToggleStar(entry)}
                             className="h-7 w-7"
@@ -1344,6 +1429,7 @@ export function FilesPage() {
                           </Button>
                           <FileActionsMenu
                           file={file}
+                          onPreview={() => handleOpenPreview(file)}
                           onDetails={() => handleOpenDetails(file)}
                           onVersions={() => handleOpenVersions(file)}
                           onNewVersion={() => handleTriggerNewVersion(file)}
@@ -1415,9 +1501,9 @@ export function FilesPage() {
                       }
                       navigate(`/folders/${entry.id}`);
                     }}
-                    className="flex h-32 w-full items-center justify-center border-b border-border bg-primary/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="flex h-32 w-full items-center justify-center border-b border-border bg-muted/50 cursor-pointer transition-colors group-hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
-                    <Folder className="h-12 w-12 text-primary/80" strokeWidth={1.5} />
+                    <FolderIconSvg className="h-14 w-16 transition-transform duration-200 group-hover:scale-[1.04]" />
                   </button>
                   <div className="flex items-start justify-between gap-2 p-3">
                     <button
@@ -1525,6 +1611,7 @@ export function FilesPage() {
                     }
                     handleOpenDetails(file);
                   }}
+                  onDoubleClick={() => handleOpenPreview(file)}
                   className="flex h-32 w-full items-center justify-center border-b border-border bg-muted/75 overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <FileThumbnail file={file} />
@@ -1564,6 +1651,7 @@ export function FilesPage() {
                     </Button>
                     <FileActionsMenu
                     file={file}
+                    onPreview={() => handleOpenPreview(file)}
                     onDetails={() => handleOpenDetails(file)}
                     onVersions={() => handleOpenVersions(file)}
                     onNewVersion={() => handleTriggerNewVersion(file)}
@@ -1811,6 +1899,7 @@ function FileThumbnail({ file }: { file: FileListItem }) {
 
 function FileActionsMenu({
   file,
+  onPreview,
   onDetails,
   onVersions,
   onNewVersion,
@@ -1823,6 +1912,7 @@ function FileActionsMenu({
   onDelete,
 }: {
   file: FileListItem;
+  onPreview: () => void;
   onDetails: () => void;
   onVersions: () => void;
   onNewVersion: () => void;
@@ -1848,6 +1938,10 @@ function FileActionsMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={onPreview}>
+          <Eye className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
+          Preview
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={onDetails}>
           <Info className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
           Details

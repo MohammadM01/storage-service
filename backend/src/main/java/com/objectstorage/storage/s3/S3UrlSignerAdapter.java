@@ -55,13 +55,30 @@ public class S3UrlSignerAdapter implements StorageUrlSigner {
                                             String downloadFilename,
                                             String contentType,
                                             Duration ttl) {
+        return presignGet(objectKey, downloadFilename, contentType, ttl, false);
+    }
+
+    @Override
+    public PresignedRequest presignPreview(String objectKey,
+                                           String filename,
+                                           String contentType,
+                                           Duration ttl) {
+        return presignGet(objectKey, filename, contentType, ttl, true);
+    }
+
+    private PresignedRequest presignGet(String objectKey,
+                                        String downloadFilename,
+                                        String contentType,
+                                        Duration ttl,
+                                        boolean inline) {
         Objects.requireNonNull(objectKey, "objectKey must not be null");
         Duration effectiveTtl = clampTtl(ttl, MAX_DOWNLOAD_TTL);
 
         String fallback = FilenameSanitizer.asciiFallback(downloadFilename != null ? downloadFilename : "download");
         String encodedUtf8 = URLEncoder.encode(downloadFilename != null ? downloadFilename : "download",
                 StandardCharsets.UTF_8).replace("+", "%20");
-        String disposition = "attachment; filename=\"" + fallback + "\"; filename*=UTF-8''" + encodedUtf8;
+        String dispositionType = inline ? "inline" : "attachment";
+        String disposition = dispositionType + "; filename=\"" + fallback + "\"; filename*=UTF-8''" + encodedUtf8;
 
         GetObjectRequest.Builder getBuilder = GetObjectRequest.builder()
                 .bucket(bucket)

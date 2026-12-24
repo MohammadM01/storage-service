@@ -17,7 +17,7 @@ export const SheetContent = React.forwardRef<
   SheetContentProps
 >(({ side = "right", className, closeClassName, children, ...props }, ref) => (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#1B0E14]/55 backdrop-blur-[1px]" />
+    <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-brand-ink/40 dark:bg-[#09090B]/75 backdrop-blur-[2px] transition-opacity duration-[180ms]" />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
@@ -31,7 +31,7 @@ export const SheetContent = React.forwardRef<
       <DialogPrimitive.Close
         aria-label="Close panel"
         className={cn(
-          "absolute right-4 top-4 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
+          "absolute right-4 top-4 rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
           closeClassName
         )}
       >

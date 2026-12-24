@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Trash2,
 } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -212,17 +213,18 @@ export function ActivityPage() {
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card px-6 py-14 text-center">
-          <Activity className="h-8 w-8 text-muted-foreground" />
-          <h2 className="mt-3 text-base font-semibold text-foreground">No activity yet</h2>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            {filterType
+        <EmptyState
+          variant="activity"
+          title="No activity yet"
+          description={
+            filterType
               ? "No events match the selected filter."
-              : "Upload, download, or delete a file to see real transfer history here."}
-          </p>
-        </div>
+              : "Upload, download, or manage files to see real transfer history here."
+          }
+          compact
+        />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+        <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>

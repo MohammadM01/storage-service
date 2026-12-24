@@ -54,6 +54,24 @@ import java.util.UUID;
 class FileController {
 
     private static final int STREAM_BUFFER_BYTES = 16_384;
+    private static final java.util.Set<String> INLINE_PREVIEW_MIMES = java.util.Set.of(
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "application/pdf",
+            "video/mp4",
+            "text/plain",
+            "text/csv"
+    );
+    private static final java.util.Set<String> PRESIGNED_PREVIEW_MIMES = java.util.Set.of(
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "application/pdf",
+            "video/mp4"
+    );
+    private static final java.util.regex.Pattern RANGE_PATTERN =
+            java.util.regex.Pattern.compile("^bytes=(\\d*)-(\\d*)$");
 
     private final FileLifecycleService fileLifecycleService;
     private final AuthService authService;
@@ -284,6 +302,215 @@ class FileController {
                         signed.expiresAt(),
                         ref.displayName(),
                         ref.contentType(),
+                        ref.sizeBytes()));
+    }
+
+    /**
+     * Authenticated, sandboxed streaming preview endpoint supporting HTTP byte-range requests
+     * ({@code 206 Partial Content}) for video seeking and bounded text/CSV reads.
+     *
+     * Security invariants:
+     * - Reuses active-account, ownership, active ancestor, version, and malware-CLEAN gates.
+     * - Serves {@code Content-Disposition: inline} strictly for server-validated safe preview MIMEs.
+     * - Always sets {@code X-Content-Type-Options: nosniff}, {@code Referrer-Policy: no-referrer},
+     *   {@code Cache-Control: private, no-store}, and {@code Content-Security-Policy: default-src 'none'; sandbox}.
+     * - Records Recent access strictly when {@code recordAccess=true} (never on Range seek chunks).
+     */
+    @GetMapping("/{fileId}/preview")
+    ResponseEntity<StreamingResponseBody> previewFile(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId,
+            @RequestParam(value = "versionId", required = false) UUID versionId,
+            @RequestParam(value = "recordAccess", defaultValue = "false") boolean recordAccess,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+
+        FileDownloadRef ref = versionId != null
+                ? fileLifecycleService.getDownloadInfoForVersion(principal.userId(), fileId, versionId)
+                : fileLifecycleService.getActiveDownloadInfo(principal.userId(), fileId);
+
+        String normalizedMime = ref.contentType() == null
+                ? ""
+                : ref.contentType().split(";")[0].trim().toLowerCase(java.util.Locale.ROOT);
+        boolean allowInline = INLINE_PREVIEW_MIMES.contains(normalizedMime);
+
+        ObjectStoragePort storage = storagePortProvider.getIfAvailable();
+        if (storage == null) {
+            throw storageUnavailable();
+        }
+
+        if (recordAccess && rangeHeader == null) {
+            NavigationService nav = navigationServiceProvider.getIfAvailable();
+            if (nav != null) {
+                nav.recordMeaningfulAccessBestEffort(
+                        principal.userId(),
+                        ref.fileId(),
+                        versionId != null ? AccessSource.VERSION_ACCESS : AccessSource.DETAILS_VIEW);
+            }
+        }
+
+        long totalSize = ref.sizeBytes();
+        boolean isPartial = false;
+        long rangeStart = 0L;
+        long rangeEnd = totalSize > 0L ? totalSize - 1L : 0L;
+
+        if (rangeHeader != null && !rangeHeader.isBlank()) {
+            java.util.regex.Matcher matcher = RANGE_PATTERN.matcher(rangeHeader.trim());
+            if (!matcher.matches() || totalSize <= 0L) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + Math.max(0L, totalSize))
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .build();
+            }
+            String startStr = matcher.group(1);
+            String endStr = matcher.group(2);
+            try {
+                if (startStr.isEmpty() && endStr.isEmpty()) {
+                    throw new NumberFormatException("Empty range");
+                } else if (startStr.isEmpty()) {
+                    long suffix = Long.parseLong(endStr);
+                    if (suffix <= 0L) {
+                        throw new NumberFormatException("Non-positive suffix");
+                    }
+                    rangeStart = Math.max(0L, totalSize - suffix);
+                    rangeEnd = totalSize - 1L;
+                } else if (endStr.isEmpty()) {
+                    rangeStart = Long.parseLong(startStr);
+                    rangeEnd = totalSize - 1L;
+                } else {
+                    rangeStart = Long.parseLong(startStr);
+                    rangeEnd = Math.min(Long.parseLong(endStr), totalSize - 1L);
+                }
+            } catch (NumberFormatException ex) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + totalSize)
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .build();
+            }
+            if (rangeStart < 0L || rangeStart >= totalSize || rangeEnd < rangeStart) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + totalSize)
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                        .build();
+            }
+            isPartial = true;
+        }
+
+        StorageResult<ObjectStreamHandle> result = isPartial
+                ? storage.getObjectRange(ref.objectKey(), rangeStart, rangeEnd)
+                : storage.getObject(ref.objectKey());
+        if (!result.isSuccess()) {
+            throw storageUnavailable();
+        }
+
+        ObjectStreamHandle handle = result.value();
+        long contentLength = isPartial ? (rangeEnd - rangeStart + 1L) : totalSize;
+        String fallback = FilenameSanitizer.asciiFallback(ref.displayName());
+        String encodedUtf8 = URLEncoder.encode(ref.displayName(), StandardCharsets.UTF_8).replace("+", "%20");
+        String dispositionType = allowInline ? "inline" : "attachment";
+        String disposition = dispositionType + "; filename=\"" + fallback + "\"; filename*=UTF-8''" + encodedUtf8;
+
+        StreamingResponseBody body = outputStream -> {
+            try (ObjectStreamHandle autoClose = handle) {
+                byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+                int read;
+                while ((read = autoClose.inputStream().read(buffer)) != -1) {
+                    outputStream.write(buffer, 0, read);
+                }
+                outputStream.flush();
+            }
+        };
+
+        ResponseEntity.BodyBuilder builder = ResponseEntity
+                .status(isPartial ? HttpStatus.PARTIAL_CONTENT : HttpStatus.OK)
+                .contentType(MediaType.parseMediaType(allowInline ? normalizedMime : "application/octet-stream"))
+                .contentLength(contentLength)
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("Referrer-Policy", "no-referrer")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox");
+        if (isPartial) {
+            builder.header(HttpHeaders.CONTENT_RANGE, "bytes " + rangeStart + "-" + rangeEnd + "/" + totalSize);
+        }
+        return builder.body(body);
+    }
+
+    /**
+     * Issues a short-lived (<= 5 min) SigV4 inline pre-signed GET URL strictly for server-validated
+     * safe binary preview types (PNG, JPEG, WEBP, PDF, MP4).
+     */
+    @PostMapping("/{fileId}/preview-url")
+    ResponseEntity<DownloadUrlResponse> issuePreviewUrl(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("fileId") UUID fileId,
+            @RequestParam(value = "versionId", required = false) UUID queryVersionId,
+            @RequestParam(value = "renewal", defaultValue = "false") boolean renewal,
+            @RequestBody(required = false) DownloadUrlRequest body) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+
+        if (!authService.isUserActive(principal.userId())) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN, "account-disabled", "Account Disabled",
+                    "This account is not active.", "ACCOUNT_DISABLED");
+        }
+
+        StorageProperties props = storagePropertiesProvider.getIfAvailable();
+        StorageUrlSigner signer = urlSignerProvider.getIfAvailable();
+        if (props == null || !props.directDownloadsEnabled() || signer == null) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT, "direct-download-disabled", "Direct Preview Unavailable",
+                    "Direct pre-signed previews are disabled. Use the authenticated preview stream.",
+                    "DIRECT_TRANSFER_DISABLED");
+        }
+
+        UUID requestedVersionId = queryVersionId != null
+                ? queryVersionId
+                : (body != null ? body.versionId() : null);
+
+        FileDownloadRef ref = requestedVersionId != null
+                ? fileLifecycleService.getDownloadInfoForVersion(principal.userId(), fileId, requestedVersionId)
+                : fileLifecycleService.getActiveDownloadInfo(principal.userId(), fileId);
+
+        String normalizedMime = ref.contentType() == null
+                ? ""
+                : ref.contentType().split(";")[0].trim().toLowerCase(java.util.Locale.ROOT);
+        if (!PRESIGNED_PREVIEW_MIMES.contains(normalizedMime)) {
+            throw new ApiException(
+                    HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                    "preview-not-supported",
+                    "Preview Not Supported",
+                    "Direct inline preview is not available for this file type.",
+                    "PREVIEW_UNSUPPORTED");
+        }
+
+        StorageUrlSigner.PresignedRequest signed = signer.presignPreview(
+                ref.objectKey(),
+                ref.displayName(),
+                normalizedMime,
+                S3UrlSignerAdapter.MAX_DOWNLOAD_TTL);
+
+        if (!renewal) {
+            NavigationService nav = navigationServiceProvider.getIfAvailable();
+            if (nav != null) {
+                nav.recordMeaningfulAccessBestEffort(
+                        principal.userId(),
+                        ref.fileId(),
+                        requestedVersionId != null ? AccessSource.VERSION_ACCESS : AccessSource.DETAILS_VIEW);
+            }
+        }
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Pragma", "no-cache")
+                .header("Referrer-Policy", "no-referrer")
+                .body(new DownloadUrlResponse(
+                        signed.url().toString(),
+                        signed.method(),
+                        signed.expiresAt(),
+                        ref.displayName(),
+                        normalizedMime,
                         ref.sizeBytes()));
     }
 

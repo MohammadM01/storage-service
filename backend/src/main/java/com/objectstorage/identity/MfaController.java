@@ -213,7 +213,7 @@ class MfaController {
 
         return ResponseEntity.ok(new AuthController.LoginResponse(
                 u.userId(), u.email(), u.accountStatus(), u.approvalStatus(),
-                u.role(), u.emailVerified(), u.emailVerifiedAt(), false, null, null));
+                u.role(), u.emailVerified(), u.emailVerifiedAt(), u.createdAt(), false, null, null));
     }
 
     private void enforceRate(String key, int max, Duration window) {

@@ -1,6 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="7" fill="#3B1D2A"/>
-  <path fill-rule="evenodd" clip-rule="evenodd" d="M16 5L25.5 10.5V21.5L16 27L6.5 21.5V10.5L16 5ZM16 9.6L10.5 12.8V19.2L16 22.4L21.5 19.2V12.8L16 9.6Z" fill="#F7F2F4"/>
-  <rect x="13" y="13.2" width="6" height="2.2" rx="0.6" fill="#C5A3AE"/>
-  <rect x="13" y="16.6" width="6" height="2.2" rx="0.6" fill="#C5A3AE"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#364F6B"/>
+  <!-- Lower interlocking modular O block -->
+  <path
+    d="M15 24.5C15 19.253 19.253 15 24.5 15H33V23.5H25C24.172 23.5 23.5 24.172 23.5 25V39C23.5 39.828 24.172 40.5 25 40.5H39C39.828 40.5 40.5 39.828 40.5 39V32.5H49V39.5C49 44.747 44.747 49 39.5 49H24.5C19.253 49 15 44.747 15 39.5V24.5Z"
+    fill="#F5F5F5"
+  />
+  <!-- Upper-right turquoise modular storage block completing the O -->
+  <rect x="37" y="15" width="12" height="12.5" rx="3.2" fill="#3FC1C9"/>
 </svg>

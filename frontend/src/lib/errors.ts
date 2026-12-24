@@ -131,9 +131,21 @@ const ERROR_MESSAGES: Record<string, string> = {
   SESSION_NOT_FOUND: "This session could not be found or has already ended.",
   SESSION_REVOKED: "This device session was signed out. Please sign in again.",
   USE_NORMAL_LOGOUT: "Use the standard Sign out button to end your current device session.",
-  STORAGE_UNAVAILABLE: "Object storage is temporarily unavailable. Please try again shortly.",
+  STORAGE_UNAVAILABLE: "Storage service temporarily unavailable. Please try again shortly.",
+  DIRECT_STORAGE_FAILED: "Upload interrupted while transferring to storage. Retry to continue.",
+  UPLOAD_TIMEOUT: "Upload timed out before completing. Retry to continue.",
   INTERNAL_ERROR: "Something went wrong on our side. Please try again.",
 };
+
+function withReferenceId(baseMessage: string, errorCode: string, correlationId?: string): string {
+  if (
+    correlationId &&
+    (errorCode === "INTERNAL_ERROR" || errorCode === "UNKNOWN_ERROR" || errorCode.startsWith("HTTP_5"))
+  ) {
+    return `${baseMessage} (Reference: ${correlationId.slice(0, 12)})`;
+  }
+  return baseMessage;
+}
 
 export function toApiClientError(err: unknown): ApiClientError {
   if (err instanceof ApiClientError) return err;
@@ -164,31 +176,33 @@ export function toApiClientError(err: unknown): ApiClientError {
 
     if (data && typeof data === "object" && (data.errorCode || data.detail || data.title)) {
       const code = data.errorCode ?? `HTTP_${status}`;
+      const base = ERROR_MESSAGES[code] ?? data.detail ?? "The request could not be completed.";
       return new ApiClientError({
         status,
         errorCode: code,
         title: data.title ?? "Request Failed",
-        message: ERROR_MESSAGES[code] ?? data.detail ?? "The request could not be completed.",
+        message: withReferenceId(base, code, data.correlationId),
         correlationId: data.correlationId,
         fieldErrors: Array.isArray(data.errors) ? data.errors : [],
         retryAfterSeconds: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
       });
     }
 
-    return new ApiClientError({
-      status,
-      errorCode: `HTTP_${status}`,
-      title: `Error ${status}`,
-      message:
+      const message =
         status === 401
           ? ERROR_MESSAGES.UNAUTHORIZED
           : status === 403
             ? ERROR_MESSAGES.FORBIDDEN
             : status >= 500
               ? ERROR_MESSAGES.INTERNAL_ERROR
-              : "The request could not be completed.",
-      retryAfterSeconds: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
-    });
+              : "The request could not be completed.";
+      return new ApiClientError({
+        status,
+        errorCode: `HTTP_${status}`,
+        title: `Error ${status}`,
+        message: withReferenceId(message, `HTTP_${status}`, undefined),
+        retryAfterSeconds: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
+      });
   }
 
   return new ApiClientError({

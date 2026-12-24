@@ -1,116 +1,166 @@
 import { ObstrixLogo } from "@/components/ObstrixLogo";
 
 /**
- * Editorial Deep Burgundy panel for split-screen authentication pages.
- * Original dimensional SVG geometry representing layered, verified object storage.
+ * Editorial authentication artwork panel.
+ * Light mode: calm architectural Deep Blue (#1B3048).
+ * Dark mode: neutral Zinc (#111113) with restrained Turquoise (#3FC1C9) accents.
  */
 export function AuthArtwork() {
   return (
-    <div className="relative flex h-full flex-col justify-between overflow-hidden bg-[#3B1D2A] p-10 text-[#F7F2F4] xl:p-14">
-      {/* Subtle architectural tonal wash & fine dusty-rose grid */}
+    <div className="relative flex h-full flex-col justify-between overflow-hidden bg-[#1D3147] dark:bg-[#111113] p-10 text-[#FAFAFA] xl:p-14 border-r border-transparent dark:border-[#2C2C30]">
+      {/* Subtle tonal depth wash */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
+        className="pointer-events-none absolute inset-0 opacity-90 dark:opacity-55"
         style={{
           background:
-            "radial-gradient(ellipse 80% 60% at 65% 35%, rgba(107, 43, 58, 0.55) 0%, rgba(59, 29, 42, 0) 70%)",
+            "radial-gradient(ellipse 75% 58% at 60% 38%, rgba(63, 193, 201, 0.14) 0%, rgba(17, 17, 19, 0) 70%)",
         }}
       />
+      {/* Precision architectural grid */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.12]"
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.06]"
       >
         <defs>
-          <pattern id="obstrix-burgundy-grid" width="44" height="44" patternUnits="userSpaceOnUse">
-            <path d="M 44 0 L 0 0 0 44" fill="none" stroke="#C5A3AE" strokeWidth="0.6" />
+          <pattern id="obstrix-auth-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#D4D4D8" strokeWidth="0.65" />
           </pattern>
         </defs>
-        <rect width="100%" height="100%" fill="url(#obstrix-burgundy-grid)" />
+        <rect width="100%" height="100%" fill="url(#obstrix-auth-grid)" />
       </svg>
 
-      {/* Top brand mark */}
+      {/* Top brand bar */}
       <div className="relative z-10 flex items-center justify-between">
         <ObstrixLogo variant="inverse" size="md" />
-        <span className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#C5A3AE]">
-          Private Cloud Storage
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3 py-1 font-mono text-[10.5px] uppercase tracking-[0.12em] text-[#D4D4D8]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#3FC1C9] obstrix-pulse-soft" />
+          Private Cloud
         </span>
       </div>
 
-      {/* Central dimensional layered storage composition */}
+      {/* Central dimensional layered-storage composition */}
       <div className="relative z-10 my-auto flex flex-col items-start py-10">
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 400 280"
+          viewBox="0 0 420 296"
           fill="none"
           aria-hidden="true"
-          className="mb-10 w-full max-w-[380px] self-center"
+          className="mb-10 w-full max-w-[400px] self-center"
         >
-          {/* Ambient back ring */}
-          <ellipse cx="200" cy="148" rx="164" ry="86" stroke="#C5A3AE" strokeOpacity="0.14" strokeWidth="1" />
+          {/* Ambient orbital guide */}
+          <ellipse
+            cx="210"
+            cy="158"
+            rx="172"
+            ry="88"
+            stroke="#A1A1AA"
+            strokeOpacity="0.16"
+            strokeWidth="1"
+          />
 
-          {/* Lower archive plane */}
+          {/* Lower archival layer */}
           <path
-            d="M46 196L200 256L354 196L200 136L46 196Z"
-            fill="#2B141E"
-            fillOpacity="0.7"
-            stroke="#C5A3AE"
-            strokeOpacity="0.32"
+            d="M48 206L210 266L372 206L210 146L48 206Z"
+            className="fill-[#132232] dark:fill-[#18181B]"
+            fillOpacity="0.9"
+            stroke="#71717A"
+            strokeOpacity="0.34"
             strokeWidth="1.2"
           />
-          {/* Middle versioned plane */}
-          <path
-            d="M66 150L200 202L334 150L200 98L66 150Z"
-            fill="#6B2B3A"
-            fillOpacity="0.45"
-            stroke="#C5A3AE"
-            strokeOpacity="0.52"
-            strokeWidth="1.25"
-          />
-          {/* Active verified top plane */}
-          <path
-            d="M86 104L200 148L314 104L200 60L86 104Z"
-            fill="#6B2B3A"
-            fillOpacity="0.82"
-            stroke="#C5A3AE"
-            strokeWidth="1.5"
-          />
 
-          {/* Isometric corner guides */}
-          <path d="M86 104V196" stroke="#C5A3AE" strokeOpacity="0.28" strokeWidth="1" strokeDasharray="3 5" />
-          <path d="M314 104V196" stroke="#C5A3AE" strokeOpacity="0.28" strokeWidth="1" strokeDasharray="3 5" />
-          <path d="M200 148V256" stroke="#F7F2F4" strokeOpacity="0.22" strokeWidth="1" />
+          {/* Middle versioned layer */}
+          <g className="obstrix-float-reverse">
+            <path
+              d="M70 156L210 208L350 156L210 104L70 156Z"
+              className="fill-[#364F6B]/60 dark:fill-[#27272A]/85"
+              stroke="#A1A1AA"
+              strokeOpacity="0.36"
+              strokeWidth="1.25"
+            />
+            <path
+              d="M150 154L210 176L270 154"
+              stroke="#FAFAFA"
+              strokeOpacity="0.2"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </g>
 
-          {/* Geometric OBSTRIX O emblem floating on top plane */}
-          <path
-            d="M200 78L226 93V117L200 132L174 117V93L200 78Z"
-            stroke="#F7F2F4"
-            strokeWidth="2.2"
-            strokeLinejoin="round"
-          />
-          <rect x="190" y="96" width="20" height="5" rx="1.2" fill="#C5A3AE" />
-          <rect x="190" y="105" width="20" height="5" rx="1.2" fill="#C5A3AE" />
+          {/* Subtle vertical structural guides */}
+          <path d="M92 104V202" stroke="#A1A1AA" strokeOpacity="0.22" strokeWidth="1" strokeDasharray="3 5" />
+          <path d="M328 104V202" stroke="#A1A1AA" strokeOpacity="0.22" strokeWidth="1" strokeDasharray="3 5" />
+          <path d="M210 148V266" stroke="#3FC1C9" strokeOpacity="0.26" strokeWidth="1" />
 
-          {/* Corner integrity vertices */}
-          <circle cx="200" cy="60" r="2.5" fill="#F7F2F4" />
-          <circle cx="86" cy="104" r="2" fill="#C5A3AE" />
-          <circle cx="314" cy="104" r="2" fill="#C5A3AE" />
-          <circle cx="200" cy="148" r="2.5" fill="#C5A3AE" />
+          {/* Upper active layer with interlocking OBSTRIX mark */}
+          <g className="obstrix-float-slow">
+            <path
+              d="M92 104L210 148L328 104L210 60L92 104Z"
+              className="fill-[#253B52] dark:fill-[#202023]"
+              fillOpacity="0.95"
+              stroke="#3FC1C9"
+              strokeWidth="1.5"
+            />
+            <g transform="translate(186 80)">
+              <path
+                d="M6 15C6 9.5 9.5 6 15 6H24V14H16C14.9 14 14 14.9 14 16V32C14 33.1 14.9 34 16 34H32C33.1 34 34 33.1 34 32V25H42V33C42 38.5 38.5 42 33 42H15C9.5 42 6 38.5 6 33V15Z"
+                fill="#FAFAFA"
+              />
+              <rect x="28" y="6" width="14" height="14.5" rx="3.4" fill="#3FC1C9" />
+            </g>
+
+            <circle cx="210" cy="60" r="3" fill="#FAFAFA" />
+            <circle cx="92" cy="104" r="2.5" fill="#3FC1C9" />
+            <circle cx="328" cy="104" r="2.5" fill="#3FC1C9" />
+            <circle cx="210" cy="148" r="3" fill="#3FC1C9" />
+          </g>
+
+          {/* Floating integrity indicator chips */}
+          <g className="obstrix-float-reverse">
+            <rect
+              x="298"
+              y="62"
+              width="74"
+              height="26"
+              rx="13"
+              className="fill-[#1D3147] dark:fill-[#27272A]"
+              stroke="#52525B"
+              strokeWidth="1"
+            />
+            <circle cx="313" cy="75" r="3.5" fill="#3FC1C9" />
+            <rect x="323" y="72.5" width="36" height="5" rx="2.5" fill="#D4D4D8" fillOpacity="0.65" />
+          </g>
+
+          <g className="obstrix-float-slow">
+            <rect
+              x="44"
+              y="124"
+              width="66"
+              height="24"
+              rx="12"
+              className="fill-[#1D3147] dark:fill-[#27272A]"
+              stroke="#52525B"
+              strokeWidth="1"
+            />
+            <circle cx="58" cy="136" r="3" fill="#FC5185" />
+            <rect x="67" y="133.5" width="30" height="5" rx="2.5" fill="#D4D4D8" fillOpacity="0.6" />
+          </g>
         </svg>
 
         <div className="max-w-md space-y-3">
-          <h2 className="font-display text-[32px] font-semibold leading-[1.15] tracking-[-0.03em] text-[#F7F2F4]">
-            Your files. Always within reach.
+          <h2 className="font-display text-[34px] font-semibold leading-[1.12] tracking-[-0.03em] text-[#FAFAFA]">
+            Your files. Beautifully organised.
           </h2>
-          <p className="text-[15px] leading-relaxed text-[#C5A3AE]">
-            Store, organize and share your files from one private workspace.
+          <p className="text-[15px] leading-relaxed text-[#D4D4D8]/85">
+            Private cloud storage with resumable uploads, verified integrity, version history and granular sharing.
           </p>
         </div>
       </div>
 
       {/* Restrained footer strip */}
-      <div className="relative z-10 flex items-center justify-between border-t border-[#C5A3AE]/20 pt-5 text-[11px] font-mono tracking-wide text-[#C5A3AE]">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5 font-mono text-[11px] tracking-wide text-[#A1A1AA]">
         <span>SHA-256 Verified</span>
-        <span>Resumable Uploads</span>
+        <span>Malware Scanned</span>
         <span>Private by Default</span>
       </div>
     </div>

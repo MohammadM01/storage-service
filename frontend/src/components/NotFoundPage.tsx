@@ -8,7 +8,7 @@ export function NotFoundPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12 text-center">
       <ObstrixLogo size="md" className="mb-8" />
-      <EmptyVaultIllustration className="h-28 w-44 opacity-90" />
+      <EmptyVaultIllustration variant="search" className="h-28 w-44 opacity-95" />
       <p className="mt-4 font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">
         Error 404
       </p>

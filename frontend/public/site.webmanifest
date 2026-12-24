@@ -1,11 +1,11 @@
 {
   "name": "OBSTRIX",
   "short_name": "OBSTRIX",
-  "description": "Private cloud storage with resumable uploads, version history and secure file sharing.",
+  "description": "Private cloud storage with resumable uploads, version history, malware scanning and secure file sharing.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F7F2F4",
-  "theme_color": "#3B1D2A",
+  "background_color": "#F5F5F5",
+  "theme_color": "#364F6B",
   "icons": [
     {
       "src": "/android-chrome-192x192.png",

@@ -559,3 +559,10 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `DELETE` | `/api/v1/pinned-folders/{folderId}` | Session *(CSRF)* | Idempotent unpin (`60/min`). |
 | `PUT` | `/api/v1/pinned-folders/order` | Session *(CSRF)* | Atomically persist manual pinned folder order (`60/min`). |
 | `GET` | `/api/v1/quick-access` | Session | Bounded root Quick Access snapshot (`preferences`, `pinnedFolders`, up to `6` `recentFiles`, up to `6` `recentlyModifiedFiles`). |
+
+### Secure Online Preview & Admin Quota Approval (`FileController` / `AdminUserManagementController`, Phase 17)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/files/{fileId}/preview` | Session | Authenticated streaming preview (`?versionId=`, `?recordAccess=true`). Supports RFC 9110 single byte-range (`Range` → `206 Partial Content`, `Accept-Ranges: bytes`, `Content-Range`, `416` on out-of-bounds). Enforces active account, ownership, active ancestor chain, and `scan_status = 'CLEAN'`. Sets `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: inline` strictly for validated safe preview MIMEs (`image/png`, `image/jpeg`, `image/webp`, `application/pdf`, `video/mp4`, `text/plain`, `text/csv`). |
+| `POST` | `/api/v1/files/{fileId}/preview-url` | Session *(CSRF)* | Issues short-lived (`<= 5 min`) inline SigV4 pre-signed GET URL strictly for binary preview types (`image/png`, `image/jpeg`, `image/webp`, `application/pdf`, `video/mp4`). Optional `{ versionId }`, `?renewal=true` skips duplicate `Recent` update. Returns `415 PREVIEW_UNSUPPORTED` for non-eligible MIMEs and `409 DIRECT_TRANSFER_DISABLED` when direct transfers are off. |
+| `POST` | `/api/v1/admin/users/{userId}/approve` | Admin *(CSRF)* | Extended with optional `maxQuotaBytes` (`> 0`). Atomically validates/updates the account's storage quota inside the same approval transaction and records both `APPROVE` and `QUOTA_UPDATE` entries in `admin_audit_logs`. |

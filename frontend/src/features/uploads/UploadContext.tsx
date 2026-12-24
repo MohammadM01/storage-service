@@ -23,6 +23,7 @@ import {
 } from "@/features/files/foldersApi";
 import type { FileUploadResponse } from "@/features/files/types";
 import { QUOTA_QUERY_KEY } from "@/features/quota/api";
+import { useWorkspaceBootstrap } from "@/features/workspace/WorkspaceBootstrapContext";
 import {
   DEFAULT_MULTIPART_PART_SIZE_BYTES,
   MAX_CONCURRENT_UPLOADS,
@@ -264,11 +265,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     if (next) next();
   }, []);
 
+  const bootstrap = useWorkspaceBootstrap();
   const transferConfigQuery = useQuery({
     queryKey: ["uploads", "config"],
     queryFn: fetchTransferConfig,
-    enabled: canUseStorage,
-    staleTime: 60_000,
+    enabled: canUseStorage && bootstrap.settled,
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
   });
   const directUploadsEnabledRef = useRef(false);
   const directOnlyTransfersRef = useRef(false);
@@ -281,13 +284,15 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     queryKey: RESUMABLE_UPLOADS_QUERY_KEY,
     queryFn: listResumableSessions,
     enabled: canUseStorage,
-    staleTime: 10_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    refetchIntervalInBackground: false,
     refetchInterval: (q) => {
       const list = q.state.data;
       if (list && list.some((s) => s.sessionState === "PENDING_VERIFICATION" || s.sessionState === "COMPLETING")) {
         return 3_000;
       }
-      return 30_000;
+      return false;
     },
   });
 
@@ -295,18 +300,60 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   }, []);
 
-  const invalidateAfterChange = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: VERSION_HISTORY_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ["files", "detail"] }),
-      queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: RESUMABLE_UPLOADS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ADMIN_QUERY_KEY }),
-    ]);
-  }, [queryClient]);
+  const invalidateTimerRef = useRef<number | null>(null);
+  const pendingVersionRefreshRef = useRef(false);
+  const pendingMultipartRefreshRef = useRef(false);
+
+  // Debounced, targeted invalidation so 3 concurrent completions trigger 1 clean refresh
+  // instead of a 3×8 = 24-request storm against high-RTT cloud databases.
+  const invalidateAfterChange = useCallback(
+    async (opts?: { includeVersions?: boolean; includeResumable?: boolean; immediate?: boolean }) => {
+      if (opts?.includeVersions) pendingVersionRefreshRef.current = true;
+      if (opts?.includeResumable) pendingMultipartRefreshRef.current = true;
+
+      const run = async () => {
+        const doVersions = pendingVersionRefreshRef.current;
+        const doResumable = pendingMultipartRefreshRef.current;
+        pendingVersionRefreshRef.current = false;
+        pendingMultipartRefreshRef.current = false;
+
+        const tasks: Promise<unknown>[] = [
+          queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
+          queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
+          queryClient.invalidateQueries({ queryKey: ["navigation"] }),
+        ];
+        if (doVersions) {
+          tasks.push(queryClient.invalidateQueries({ queryKey: VERSION_HISTORY_QUERY_KEY }));
+          tasks.push(queryClient.invalidateQueries({ queryKey: ["files", "detail"] }));
+        }
+        if (doResumable) {
+          tasks.push(queryClient.invalidateQueries({ queryKey: RESUMABLE_UPLOADS_QUERY_KEY }));
+        }
+        await Promise.all(tasks);
+      };
+
+      if (invalidateTimerRef.current !== null) {
+        window.clearTimeout(invalidateTimerRef.current);
+        invalidateTimerRef.current = null;
+      }
+
+      if (opts?.immediate) {
+        await run();
+        return;
+      }
+
+      invalidateTimerRef.current = window.setTimeout(() => {
+        invalidateTimerRef.current = null;
+        void run();
+      }, 350);
+    },
+    [queryClient]
+  );
+
+  // Keep references to unused query-key imports cleanly avoided if needed
+  void FILES_QUERY_KEY;
+  void ACTIVITY_QUERY_KEY;
+  void ADMIN_QUERY_KEY;
 
   // Abort any in-flight uploads on unmount (provider is keyed by userId).
   useEffect(() => {

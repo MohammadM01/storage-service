@@ -4,12 +4,12 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  Folder,
   Loader2,
   RotateCcw,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +32,7 @@ import {
   restoreTrashFile,
   TRASH_QUERY_KEY,
 } from "./api";
-import { FileTypeIcon } from "./FileTypeIcon";
+import { FileTypeIcon, FolderIconSvg } from "./FileTypeIcon";
 import {
   FOLDERS_QUERY_KEY,
   listTrashedFolders,
@@ -328,9 +328,7 @@ export function TrashPage() {
                       </td>
                       <td className="px-3 py-3 max-w-0">
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                            <Folder className="h-4 w-4" strokeWidth={1.75} />
-                          </span>
+                          <FolderIconSvg className="h-7 w-8" />
                           <div className="min-w-0">
                             <p className="truncate text-[14px] font-medium text-foreground">{folder.displayName}</p>
                             <p className="text-[11px] text-muted-foreground">
@@ -381,13 +379,11 @@ export function TrashPage() {
       )}
 
       {!isLoading && !isError && items.length === 0 && (!trashedFoldersQuery.data || trashedFoldersQuery.data.length === 0) && (
-        <div className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-card/50 px-6 py-14 text-center">
-          <Trash2 className="h-7 w-7 text-muted-foreground" strokeWidth={1.6} />
-          <h2 className="mt-3 text-base font-medium text-foreground">Recycle Bin is empty</h2>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            Files moved to trash appear here for 7 days so you can restore them if needed.
-          </p>
-        </div>
+        <EmptyState
+          variant="trash"
+          title="Recycle Bin is empty"
+          description="Deleted files and folders stay here for 7 days so you can restore them before permanent cleanup."
+        />
       )}
 
       {!isLoading && !isError && items.length > 0 && (

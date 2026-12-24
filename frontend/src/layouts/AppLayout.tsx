@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Clock,
   FileUp,
-  Folder,
   FolderOpen,
   FolderUp,
   Link2,
@@ -40,6 +39,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ADMIN_QUERY_KEY, fetchAdminPendingCount } from "@/features/admin/api";
 import { useAuth } from "@/features/auth/AuthContext";
+import { FolderIconSvg } from "@/features/files/FileTypeIcon";
 import {
   listPinnedFolders,
   NAVIGATION_QUERY_KEY,
@@ -49,6 +49,7 @@ import {
 } from "@/features/navigation/api";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { QuotaCard } from "@/features/quota/QuotaCard";
+import { useWorkspaceBootstrap } from "@/features/workspace/WorkspaceBootstrapContext";
 import { useUploads } from "@/features/uploads/UploadContext";
 import {
   discoverFromDataTransfer,
@@ -56,34 +57,37 @@ import {
   type DirectoryDiscoveryResult,
   type DiscoveryProgress,
 } from "@/features/uploads/folderDiscovery";
-import {
-  FolderUploadPreviewDialog,
-  type FolderUploadConfirmPlan,
-} from "@/features/uploads/FolderUploadPreviewDialog";
-import { UploadDialog } from "@/features/uploads/UploadDialog";
+import type { FolderUploadConfirmPlan } from "@/features/uploads/FolderUploadPreviewDialog";
 import { UploadQueuePanel } from "@/features/uploads/UploadQueuePanel";
+
+const UploadDialog = lazy(() =>
+  import("@/features/uploads/UploadDialog").then((m) => ({ default: m.UploadDialog }))
+);
+const FolderUploadPreviewDialog = lazy(() =>
+  import("@/features/uploads/FolderUploadPreviewDialog").then((m) => ({
+    default: m.FolderUploadPreviewDialog,
+  }))
+);
+const GuestImportBanner = lazy(() =>
+  import("@/features/guest/GuestImportBanner").then((m) => ({
+    default: m.GuestImportBanner,
+  }))
+);
+import { cancelRoutePrefetch, scheduleRoutePrefetch } from "@/lib/prefetch";
 import { toApiClientError } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const SIDEBAR_KEY = "obstrix-sidebar-collapsed";
 
-function getPageTitle(pathname: string): string {
-  if (pathname === "/" || pathname.startsWith("/folders/")) return "My Files";
-  if (pathname.startsWith("/recent")) return "Recent";
-  if (pathname.startsWith("/starred")) return "Starred";
-  if (pathname.startsWith("/shares")) return "Sharing Links";
-  if (pathname.startsWith("/activity")) return "My Activity";
-  if (pathname.startsWith("/trash")) return "Recycle Bin";
-  if (pathname.startsWith("/notifications")) return "Notifications";
-  if (pathname.startsWith("/settings/security")) return "Security Settings";
+function getHeaderContext(pathname: string): string | null {
   if (pathname.startsWith("/admin/security")) return "Administration / Security";
   if (pathname.startsWith("/admin/users")) return "Administration / Users";
   if (pathname.startsWith("/admin/storage")) return "Administration / Storage";
   if (pathname.startsWith("/admin/transfers")) return "Administration / Transfers";
-  if (pathname.startsWith("/admin/audit")) return "Administration / Audit History";
-  if (pathname.startsWith("/admin/health")) return "Administration / System Health";
-  if (pathname.startsWith("/admin")) return "Administration / Overview";
-  return "OBSTRIX";
+  if (pathname.startsWith("/admin/audit")) return "Administration / Audit";
+  if (pathname.startsWith("/admin/health")) return "Administration / Health";
+  if (pathname.startsWith("/admin")) return "Administration";
+  return null;
 }
 
 function SidebarContent({
@@ -104,12 +108,14 @@ function SidebarContent({
   const canUseStorage = Boolean(
     user?.userId && user?.emailVerified && user?.approvalStatus === "APPROVED"
   );
+
+  const bootstrap = useWorkspaceBootstrap();
   const { data: pinnedFolders = [] } = useQuery({
     queryKey: PINNED_QUERY_KEY,
     queryFn: listPinnedFolders,
-    enabled: canUseStorage,
-    refetchOnWindowFocus: true,
-    staleTime: 15_000,
+    enabled: canUseStorage && bootstrap.settled,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
   });
 
   const handleReorderPins = async (nextIds: string[]) => {
@@ -146,12 +152,14 @@ function SidebarContent({
   const { data: pendingData } = useQuery({
     queryKey: [...ADMIN_QUERY_KEY, "pending-count"],
     queryFn: fetchAdminPendingCount,
-    enabled: user?.role === "ADMIN",
-    refetchInterval: 30_000,
+    enabled: user?.role === "ADMIN" && bootstrap.settled,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   });
   const pendingApprovals = pendingData?.pendingCount ?? 0;
 
-  const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : "VT";
+  const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : "OB";
   const uploadCount = items.length + (items.length === 0 ? resumableSessions.length : 0);
 
   const handleLogout = async () => {
@@ -166,12 +174,62 @@ function SidebarContent({
 
   const navClass = ({ isActive }: { isActive: boolean }) =>
     cn(
-      "group relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-muted",
+      "group relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-accent",
       collapsed && "justify-center px-0",
       isActive
-        ? "bg-sidebar-active text-sidebar-foreground shadow-xs"
+        ? "bg-sidebar-active text-sidebar-foreground shadow-subtle"
         : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground"
     );
+
+  const renderNavItem = (
+    to: string,
+    label: string,
+    Icon: typeof FolderOpen,
+    opts?: { end?: boolean; badge?: number; badgeLabel?: string }
+  ) => (
+    <NavLink
+      to={to}
+      end={opts?.end}
+      onClick={onNavigate}
+      onMouseEnter={() => scheduleRoutePrefetch(to, queryClient)}
+      onMouseLeave={() => cancelRoutePrefetch(to)}
+      className={navClass}
+      title={label}
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && !collapsed && (
+            <span
+              aria-hidden="true"
+              className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-turquoise"
+            />
+          )}
+          <Icon
+            className={cn(
+              "h-[17px] w-[17px] shrink-0 transition-colors",
+              isActive
+                ? "text-brand-turquoise"
+                : "text-sidebar-muted/85 group-hover:text-sidebar-foreground"
+            )}
+            strokeWidth={1.75}
+          />
+          {!collapsed && (
+            <>
+              <span className="flex-1 truncate">{label}</span>
+              {typeof opts?.badge === "number" && opts.badge > 0 && (
+                <span
+                  aria-label={opts.badgeLabel}
+                  className="rounded-full bg-brand-coral px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-[#09090B]"
+                >
+                  {opts.badge}
+                </span>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </NavLink>
+  );
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
@@ -191,7 +249,7 @@ function SidebarContent({
             onClick={onToggleCollapse}
             aria-label="Collapse sidebar"
             title="Collapse sidebar"
-            className="h-7 w-7 text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-muted"
+            className="h-7 w-7 text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-accent"
           >
             <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
           </Button>
@@ -199,57 +257,17 @@ function SidebarContent({
       </div>
 
       {/* Navigation groups */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6" aria-label="Primary">
-        <div className="space-y-1">
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Primary">
+        <div className="space-y-0.5">
           {!collapsed && (
-            <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/75">
+            <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/70">
               Workspace
             </p>
           )}
-          <NavLink to="/" end onClick={onNavigate} className={navClass} title="My Files">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <FolderOpen className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>My Files</span>}
-              </>
-            )}
-          </NavLink>
-          <NavLink to="/recent" onClick={onNavigate} className={navClass} title="Recent">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Clock className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>Recent</span>}
-              </>
-            )}
-          </NavLink>
-          <NavLink to="/starred" onClick={onNavigate} className={navClass} title="Starred">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Star className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>Starred</span>}
-              </>
-            )}
-          </NavLink>
-          <NavLink to="/activity" onClick={onNavigate} className={navClass} title="My Activity">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Activity className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>My Activity</span>}
-              </>
-            )}
-          </NavLink>
+          {renderNavItem("/", "My Files", FolderOpen, { end: true })}
+          {renderNavItem("/recent", "Recent", Clock)}
+          {renderNavItem("/starred", "Starred", Star)}
+          {renderNavItem("/activity", "My Activity", Activity)}
           {uploadCount > 0 && (
             <button
               type="button"
@@ -259,18 +277,21 @@ function SidebarContent({
               }}
               title="Uploads queue"
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-sidebar-muted transition-colors duration-150 hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-muted cursor-pointer",
+                "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-sidebar-muted transition-colors duration-150 hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-accent cursor-pointer",
                 collapsed && "justify-center px-0"
               )}
             >
               <UploadCloud
-                className={cn("h-4 w-4 shrink-0 text-brand-rose", hasActiveUploads && "text-sidebar-foreground")}
+                className={cn(
+                  "h-[17px] w-[17px] shrink-0",
+                  hasActiveUploads ? "text-brand-turquoise" : "text-sidebar-muted/85"
+                )}
                 strokeWidth={1.75}
               />
               {!collapsed && (
                 <>
                   <span className="flex-1 text-left">Uploads</span>
-                  <span className="rounded-md bg-sidebar-hover px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-sidebar-foreground">
+                  <span className="rounded-full bg-brand-turquoise/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-brand-turquoise">
                     {uploadCount}
                   </span>
                 </>
@@ -279,163 +300,112 @@ function SidebarContent({
           )}
         </div>
 
-        {!collapsed && (
+        {!collapsed && pinnedFolders.length > 0 && (
           <div className="space-y-1" aria-label="Pinned folders">
-            <p className="flex items-center gap-1.5 px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/75">
+            <p className="flex items-center gap-1.5 px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/70">
               <Pin className="h-3 w-3" />
-              Pinned Folders
+              Pinned
             </p>
-            {pinnedFolders.length === 0 ? (
-              <p className="px-3 py-1 text-[11px] text-sidebar-muted/70">No pinned folders</p>
-            ) : (
-              <ul className="space-y-0.5">
-                {pinnedFolders.map((pf, idx) => (
-                  <li
-                    key={pf.folderId}
-                    draggable
-                    onDragStart={() => setDragPinId(pf.folderId)}
-                    onDragEnd={() => setDragPinId(null)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      if (!dragPinId || dragPinId === pf.folderId) return;
-                      const ids = pinnedFolders.map((p) => p.folderId);
-                      const from = ids.indexOf(dragPinId);
-                      const to = ids.indexOf(pf.folderId);
-                      if (from < 0 || to < 0) return;
-                      const [moved] = ids.splice(from, 1);
-                      ids.splice(to, 0, moved);
-                      setDragPinId(null);
-                      void handleReorderPins(ids);
-                    }}
-                    className={cn(
-                      "group/pin flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors hover:bg-sidebar-hover",
-                      dragPinId === pf.folderId && "opacity-50"
-                    )}
+            <ul className="space-y-0.5">
+              {pinnedFolders.map((pf, idx) => (
+                <li
+                  key={pf.folderId}
+                  draggable
+                  onDragStart={() => setDragPinId(pf.folderId)}
+                  onDragEnd={() => setDragPinId(null)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (!dragPinId || dragPinId === pf.folderId) return;
+                    const ids = pinnedFolders.map((p) => p.folderId);
+                    const from = ids.indexOf(dragPinId);
+                    const to = ids.indexOf(pf.folderId);
+                    if (from < 0 || to < 0) return;
+                    const [moved] = ids.splice(from, 1);
+                    ids.splice(to, 0, moved);
+                    setDragPinId(null);
+                    void handleReorderPins(ids);
+                  }}
+                  className={cn(
+                    "group/pin flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] transition-colors hover:bg-sidebar-hover",
+                    dragPinId === pf.folderId && "opacity-50"
+                  )}
+                >
+                  <NavLink
+                    to={`/folders/${pf.folderId}`}
+                    onClick={onNavigate}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex min-w-0 flex-1 items-center gap-2 py-0.5",
+                        isActive
+                          ? "text-sidebar-foreground font-medium"
+                          : "text-sidebar-muted hover:text-sidebar-foreground"
+                      )
+                    }
                   >
-                    <NavLink
-                      to={`/folders/${pf.folderId}`}
-                      onClick={onNavigate}
-                      className={({ isActive }) =>
-                        cn(
-                          "flex min-w-0 flex-1 items-center gap-2 py-0.5",
-                          isActive ? "text-sidebar-foreground font-medium" : "text-sidebar-muted hover:text-sidebar-foreground"
-                        )
-                      }
+                    <FolderIconSvg className="h-4 w-4.5" />
+                    <span className="truncate">{pf.displayName}</span>
+                  </NavLink>
+                  <div className="hidden group-hover/pin:flex focus-within:flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={`Move ${pf.displayName} up`}
+                      disabled={idx === 0}
+                      onClick={() => void handleMovePin(idx, -1)}
+                      className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
                     >
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-brand-rose" />
-                      <span className="truncate">{pf.displayName}</span>
-                    </NavLink>
-                    <div className="hidden group-hover/pin:flex focus-within:flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        aria-label={`Move ${pf.displayName} up`}
-                        disabled={idx === 0}
-                        onClick={() => void handleMovePin(idx, -1)}
-                        className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Move ${pf.displayName} down`}
-                        disabled={idx === pinnedFolders.length - 1}
-                        onClick={() => void handleMovePin(idx, 1)}
-                        className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Unpin ${pf.displayName}`}
-                        onClick={() => void handleUnpin(pf.folderId, pf.displayName)}
-                        className="rounded p-0.5 text-sidebar-muted hover:text-destructive cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${pf.displayName} down`}
+                      disabled={idx === pinnedFolders.length - 1}
+                      onClick={() => void handleMovePin(idx, 1)}
+                      className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Unpin ${pf.displayName}`}
+                      onClick={() => void handleUnpin(pf.folderId, pf.displayName)}
+                      className="rounded p-0.5 text-sidebar-muted hover:text-brand-coral cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           {!collapsed && (
-            <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/75">
+            <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/70">
               Management
             </p>
           )}
-          <NavLink to="/shares" onClick={onNavigate} className={navClass} title="Sharing Links">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Link2 className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>Sharing Links</span>}
-              </>
-            )}
-          </NavLink>
-          <NavLink to="/trash" onClick={onNavigate} className={navClass} title="Recycle Bin">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Trash2 className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>Recycle Bin</span>}
-              </>
-            )}
-          </NavLink>
-          <NavLink to="/settings/security" onClick={onNavigate} className={navClass} title="Security">
-            {({ isActive }) => (
-              <>
-                {isActive && !collapsed && (
-                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                )}
-                <Shield className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                {!collapsed && <span>Security</span>}
-              </>
-            )}
-          </NavLink>
+          {renderNavItem("/shares", "Sharing Links", Link2)}
+          {renderNavItem("/trash", "Recycle Bin", Trash2)}
+          {renderNavItem("/settings/security", "Security", Shield)}
         </div>
 
         {user?.role === "ADMIN" && (
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             {!collapsed && (
-              <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/75">
+              <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/70">
                 Administration
               </p>
             )}
-            <NavLink to="/admin" onClick={onNavigate} className={navClass} title="Administration">
-              {({ isActive }) => (
-                <>
-                  {isActive && !collapsed && (
-                    <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
-                  )}
-                  <ShieldCheck className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
-                  {!collapsed && (
-                    <>
-                      <span className="flex-1">Overview</span>
-                      {pendingApprovals > 0 && (
-                        <span
-                          aria-label={`${pendingApprovals} pending approvals`}
-                          className="rounded-md bg-brand-rose/25 px-1.5 py-0.5 text-[10px] font-mono font-semibold tabular-nums text-sidebar-foreground"
-                        >
-                          {pendingApprovals}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </>
-              )}
-            </NavLink>
+            {renderNavItem("/admin", "Admin Console", ShieldCheck, {
+              badge: pendingApprovals,
+              badgeLabel: `${pendingApprovals} pending approvals`,
+            })}
           </div>
         )}
       </nav>
 
-      {/* Integrated bottom quota + account footer */}
+      {/* Bottom quota + account footer */}
       <div className="space-y-3 px-3 pb-3.5 pt-3 border-t border-sidebar-border">
         {!collapsed && <QuotaCard />}
 
@@ -447,7 +417,7 @@ function SidebarContent({
             onClick={onToggleCollapse}
             aria-label="Expand sidebar"
             title="Expand sidebar"
-            className="mx-auto flex text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-muted"
+            className="mx-auto flex text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-accent"
           >
             <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
           </Button>
@@ -455,14 +425,16 @@ function SidebarContent({
 
         <div
           className={cn(
-            "flex items-center border-t border-sidebar-border pt-2.5",
+            "flex items-center pt-1",
             collapsed ? "justify-center" : "justify-between px-1"
           )}
         >
           {!collapsed && (
             <div className="min-w-0 pr-2">
-              <p className="truncate text-xs font-medium text-sidebar-foreground">{user?.email}</p>
-              <p className="text-[11px] text-sidebar-muted">
+              <p className="truncate text-[12px] font-medium text-sidebar-foreground">
+                {user?.email}
+              </p>
+              <p className="text-[11px] text-sidebar-muted/85">
                 {user?.role === "ADMIN" ? "Administrator" : "Member"}
               </p>
             </div>
@@ -474,7 +446,7 @@ function SidebarContent({
                 <button
                   type="button"
                   aria-label="Account menu"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-sidebar-border bg-sidebar-active text-[11px] font-semibold text-sidebar-foreground transition-colors hover:border-brand-rose/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-muted cursor-pointer"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-brand-turquoise/45 bg-sidebar-active font-display text-[11px] font-bold text-sidebar-foreground transition-colors hover:border-brand-turquoise focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-accent cursor-pointer"
                 >
                   {initials}
                 </button>
@@ -602,6 +574,7 @@ export function AppLayout() {
       setFolderSubmitting(false);
     }
   };
+
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(SIDEBAR_KEY) === "1";
@@ -654,16 +627,16 @@ export function AppLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [location.pathname, navigate]);
 
-  const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : "VT";
-  const pageTitle = getPageTitle(location.pathname);
+  const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : "OB";
+  const headerContext = getHeaderContext(location.pathname);
 
   return (
     <div className="flex min-h-screen bg-background">
-      {/* Desktop collapsible Deep Burgundy sidebar */}
+      {/* Desktop collapsible sidebar */}
       <aside
         className={cn(
-          "hidden lg:fixed lg:inset-y-0 lg:flex lg:flex-col lg:border-r lg:border-sidebar-border transition-[width] duration-200",
-          collapsed ? "lg:w-[68px]" : "lg:w-[244px]"
+          "hidden lg:fixed lg:inset-y-0 lg:flex lg:flex-col lg:border-r lg:border-sidebar-border transition-[width] duration-[220ms] ease-out",
+          collapsed ? "lg:w-[72px]" : "lg:w-[248px]"
         )}
       >
         <SidebarContent collapsed={collapsed} onToggleCollapse={toggleCollapse} />
@@ -673,8 +646,8 @@ export function AppLayout() {
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent
           side="left"
-          className="p-0 w-[268px] border-r-sidebar-border bg-sidebar"
-          closeClassName="text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-muted"
+          className="p-0 w-[272px] border-r-sidebar-border bg-sidebar"
+          closeClassName="text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground focus-visible:ring-sidebar-accent"
         >
           <SheetTitle className="sr-only">Navigation menu</SheetTitle>
           <SidebarContent onNavigate={() => setMobileOpen(false)} />
@@ -683,13 +656,13 @@ export function AppLayout() {
 
       <div
         className={cn(
-          "flex flex-1 flex-col min-w-0 transition-[padding] duration-200",
-          collapsed ? "lg:pl-[68px]" : "lg:pl-[244px]"
+          "flex flex-1 flex-col min-w-0 transition-[padding] duration-[220ms] ease-out",
+          collapsed ? "lg:pl-[72px]" : "lg:pl-[248px]"
         )}
       >
-        {/* Top navigation bar */}
-        <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 border-b border-border bg-background/95 px-4 backdrop-blur lg:px-8">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Clean compact top bar — zero duplicate page titles */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-background/90 px-4 backdrop-blur-md lg:px-8">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <Button
               type="button"
               variant="ghost"
@@ -700,33 +673,42 @@ export function AppLayout() {
             >
               <Menu className="h-5 w-5" strokeWidth={1.75} />
             </Button>
-            <span className="lg:hidden">
+            <span className="lg:hidden shrink-0">
               <ObstrixLogo showWordmark={false} size="sm" />
             </span>
-            <span className="truncate text-[13px] font-medium text-muted-foreground">
-              {pageTitle}
-            </span>
-          </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {location.pathname !== "/" && (
+            {headerContext ? (
+              <span className="truncate font-mono text-[11.5px] font-medium tracking-wide text-muted-foreground">
+                {headerContext}
+              </span>
+            ) : (
               <button
                 type="button"
                 onClick={() => {
-                  navigate("/");
-                  window.setTimeout(() => document.getElementById("obstrix-file-search")?.focus(), 80);
+                  if (location.pathname !== "/") {
+                    navigate("/");
+                    window.setTimeout(() => document.getElementById("obstrix-file-search")?.focus(), 80);
+                  } else {
+                    document.getElementById("obstrix-file-search")?.focus();
+                  }
                 }}
-                aria-label="Search files"
-                className="hidden sm:inline-flex h-8.5 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs text-muted-foreground shadow-subtle transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                aria-label={isFilesRoute ? "Filter current folder" : "Go to My Files and filter"}
+                className="hidden sm:inline-flex h-8.5 w-full max-w-[280px] items-center justify-between gap-3 rounded-lg border border-border-subtle bg-card px-3 text-[12.5px] text-muted-foreground shadow-subtle transition-colors duration-[120ms] hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
               >
-                <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span className="hidden md:inline">Search files…</span>
-                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">
+                    {isFilesRoute ? "Filter current folder…" : "Filter in My Files…"}
+                  </span>
+                </span>
+                <kbd className="hidden md:inline-block shrink-0 rounded border border-border-subtle bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   Ctrl K
                 </kbd>
               </button>
             )}
+          </div>
 
+          <div className="flex items-center gap-2 shrink-0">
             {isFilesRoute && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -756,7 +738,7 @@ export function AppLayout() {
             </div>
 
             <span
-              className="hidden sm:inline-flex lg:hidden h-7 w-7 items-center justify-center rounded-full border border-border bg-muted text-[10px] font-semibold text-foreground"
+              className="hidden sm:inline-flex lg:hidden h-7 w-7 items-center justify-center rounded-full border border-brand-turquoise/45 bg-muted font-display text-[10px] font-bold text-foreground"
               title={user?.email}
             >
               {initials}
@@ -765,6 +747,9 @@ export function AppLayout() {
         </header>
 
         <main className="flex-1 w-full px-4 py-6 sm:px-6 lg:px-8">
+          <Suspense fallback={null}>
+            <GuestImportBanner />
+          </Suspense>
           <Outlet
             context={{
               openUploadDialog: () => setUploadOpen(true),
@@ -775,7 +760,7 @@ export function AppLayout() {
         </main>
       </div>
 
-      {/* Hidden directory picker input (webkitdirectory fallback supported across modern browsers) */}
+      {/* Hidden directory picker input */}
       <input
         ref={folderInputRef}
         type="file"
@@ -786,26 +771,34 @@ export function AppLayout() {
         aria-label="Select folder to upload"
       />
 
-      <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} />
-      <FolderUploadPreviewDialog
-        open={previewOpen}
-        scanning={scanning}
-        scanProgress={scanProgress}
-        discovery={discovery}
-        initialDestinationFolderId={destSnapshot.id}
-        initialDestinationLabel={destSnapshot.label}
-        submitting={folderSubmitting}
-        onCancelScan={() => {
-          scanAbortRef.current?.abort();
-          setScanning(false);
-          setPreviewOpen(false);
-        }}
-        onOpenChange={(next) => {
-          if (!next && scanning) scanAbortRef.current?.abort();
-          setPreviewOpen(next);
-        }}
-        onConfirm={handleConfirmFolderUpload}
-      />
+      {uploadOpen && (
+        <Suspense fallback={null}>
+          <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} />
+        </Suspense>
+      )}
+      {previewOpen && (
+        <Suspense fallback={null}>
+          <FolderUploadPreviewDialog
+            open={previewOpen}
+            scanning={scanning}
+            scanProgress={scanProgress}
+            discovery={discovery}
+            initialDestinationFolderId={destSnapshot.id}
+            initialDestinationLabel={destSnapshot.label}
+            submitting={folderSubmitting}
+            onCancelScan={() => {
+              scanAbortRef.current?.abort();
+              setScanning(false);
+              setPreviewOpen(false);
+            }}
+            onOpenChange={(next) => {
+              if (!next && scanning) scanAbortRef.current?.abort();
+              setPreviewOpen(next);
+            }}
+            onConfirm={handleConfirmFolderUpload}
+          />
+        </Suspense>
+      )}
       <UploadQueuePanel />
     </div>
   );

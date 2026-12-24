@@ -127,6 +127,7 @@ class AuthController {
                          String role,
                          boolean emailVerified,
                          Instant emailVerifiedAt,
+                         Instant createdAt,
                          boolean mfaRequired,
                          UUID challengeId,
                          Instant challengeExpiresAt) {
@@ -234,7 +235,7 @@ class AuthController {
             MfaService.ChallengeDto challenge = mfaService.createLoginChallenge(
                     details.userId(), challengeSessionId);
             return ResponseEntity.ok(new LoginResponse(
-                    null, null, null, null, null, false, null,
+                    null, null, null, null, null, false, null, null,
                     true, challenge.challengeId(), challenge.expiresAt()));
         }
 
@@ -272,6 +273,7 @@ class AuthController {
                 details.role().name(),
                 details.emailVerified(),
                 details.emailVerifiedAt(),
+                details.createdAt(),
                 false, null, null));
     }
 
@@ -289,6 +291,15 @@ class AuthController {
                     "Authentication is required.",
                     "UNAUTHORIZED");
             return null;
+        }
+        Object reqSummary = httpRequest.getAttribute(SessionValidationFilter.REQUEST_USER_SUMMARY_ATTR);
+        if (reqSummary instanceof RegisteredUser u && principal.userId().equals(u.userId())
+                && AccountStatus.ACTIVE.name().equals(u.accountStatus())
+                && (ApprovalStatus.APPROVED.name().equals(u.approvalStatus())
+                        || ApprovalStatus.PENDING_APPROVAL.name().equals(u.approvalStatus()))) {
+            return ResponseEntity.ok(new CurrentUserResponse(
+                    u.userId(), u.email(), u.accountStatus(), u.approvalStatus(),
+                    u.role(), u.emailVerified(), u.emailVerifiedAt(), u.createdAt()));
         }
         var summary = authService.findSessionUserSummary(principal.userId());
         if (summary.isEmpty()) {

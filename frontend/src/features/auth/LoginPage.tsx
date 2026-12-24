@@ -274,7 +274,7 @@ export function LoginPage() {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="login-password">Password</Label>
-            <Link to="/forgot-password" className="text-xs font-medium text-primary hover:underline">
+            <Link to="/forgot-password" className="text-xs font-medium text-brand-turquoise-deep hover:underline">
               Forgot password?
             </Link>
           </div>
@@ -305,23 +305,45 @@ export function LoginPage() {
           {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
           {submitting ? "Signing in…" : "Sign in"}
         </Button>
+
+        <div className="relative py-1">
+          <div className="absolute inset-0 flex items-center" aria-hidden="true">
+            <span className="w-full border-t border-border" />
+          </div>
+          <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+            <span className="bg-background px-2 text-muted-foreground">or</span>
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full"
+          disabled={submitting}
+          asChild
+        >
+          <Link to="/demo">Try without an account</Link>
+        </Button>
+        <p className="text-center text-xs text-muted-foreground">
+          Explore OBSTRIX with 10 MB of free demo space.
+        </p>
       </form>
 
       <p className="mt-6 text-center text-sm text-muted-foreground">
         Don&apos;t have an account?{" "}
-        <Link to="/register" className="font-medium text-primary hover:underline">
+        <Link to="/register" className="font-medium text-brand-turquoise-deep hover:underline">
           Create one
         </Link>
       </p>
       <p className="mt-2 text-center text-xs text-muted-foreground">
-        Need to finish email verification?{" "}
-        <Link to="/check-email" className="font-medium text-primary hover:underline">
-          Resend verification link
+        Unverified email?{" "}
+        <Link to="/check-email" className="font-medium text-brand-turquoise-deep hover:underline whitespace-nowrap">
+          Resend verification
         </Link>
       </p>
       <p className="mt-1.5 text-center text-xs text-muted-foreground">
         Deleted your account recently?{" "}
-        <Link to="/recover-account" className="font-medium text-primary hover:underline">
+        <Link to="/recover-account" className="font-medium text-brand-turquoise-deep hover:underline">
           Recover Account
         </Link>
       </p>

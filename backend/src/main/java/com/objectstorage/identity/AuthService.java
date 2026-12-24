@@ -6,6 +6,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -157,6 +159,17 @@ public class AuthService {
     @Transactional(readOnly = true)
     public boolean isUserActive(UUID userId) {
         Objects.requireNonNull(userId, "userId must not be null");
+        // Reuse the live state already fetched for this exact HTTP request by SessionValidationFilter
+        // (zero cross-request caching — revocation and suspension still apply immediately on the next request).
+        var attrs = RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof ServletRequestAttributes sra) {
+            var req = sra.getRequest();
+            Object owner = req.getAttribute(SessionValidationFilter.REQUEST_USER_STATE_OWNER_ATTR);
+            Object cached = req.getAttribute(SessionValidationFilter.REQUEST_USER_STATE_ATTR);
+            if (userId.equals(owner) && cached instanceof SessionUserState state) {
+                return state.isFullyActive();
+            }
+        }
         return userRepository.findSessionStateByUserId(userId)
                 .map(SessionUserState::isFullyActive)
                 .orElse(false);

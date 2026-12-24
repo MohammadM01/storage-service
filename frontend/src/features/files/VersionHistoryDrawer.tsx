@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   Download,
+  Eye,
   History,
   Link2,
   Loader2,
   RotateCcw,
   UploadCloud,
 } from "lucide-react";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,6 +55,7 @@ export function VersionHistoryDrawer({
   onRequestShare,
 }: VersionHistoryDrawerProps) {
   const queryClient = useQueryClient();
+  const { openPreview } = useFilePreview();
   const { enqueueNewVersion } = useUploads();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -242,6 +245,31 @@ export function VersionHistoryDrawer({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() =>
+                          file &&
+                          openPreview([
+                            {
+                              id: file.fileId,
+                              displayName: file.displayName,
+                              contentType: file.contentType,
+                              sizeBytes: ver.sizeBytes,
+                              updatedAt: ver.createdAt,
+                              sha256: ver.sha256,
+                              versionId: ver.versionId,
+                              versionNumber: ver.versionNumber,
+                              source: "cloud",
+                            },
+                          ])
+                        }
+                      >
+                        <Eye className="h-3 w-3" strokeWidth={1.75} />
+                        Preview
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"

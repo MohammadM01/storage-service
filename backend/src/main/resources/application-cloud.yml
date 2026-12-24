@@ -15,7 +15,7 @@ spring:
     password: ${DB_PASSWORD}
     hikari:
       pool-name: obstrix-cloud-hikari
-      maximum-pool-size: ${DB_POOL_MAX_SIZE:4}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:8}
       minimum-idle: ${DB_POOL_MIN_IDLE:0}
       connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:25000}
       # Release idle connections quickly so serverless PostgreSQL can auto-suspend.
@@ -30,9 +30,9 @@ spring:
         prepareThreshold: 5
 
   flyway:
-    # Run V1-V13 explicitly against the direct PostgreSQL URL before deployment — never on serverless cold starts.
+    # Run V1-V26 explicitly against the direct PostgreSQL URL before deployment — never on serverless cold starts.
     enabled: ${FLYWAY_ENABLED:false}
-    # Direct (non-pooled) JDBC URL required for advisory locks & DDL migrations (V1-V13).
+    # Direct (non-pooled) JDBC URL required for advisory locks & DDL migrations (V1-V26).
     url: ${FLYWAY_URL:}
     user: ${FLYWAY_USERNAME:${DB_USERNAME}}
     password: ${FLYWAY_PASSWORD:${DB_PASSWORD}}

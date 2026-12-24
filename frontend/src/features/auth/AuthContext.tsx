@@ -9,11 +9,9 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  clearCsrfToken,
-  refreshCsrfToken,
-  setUnauthorizedHandler,
-} from "@/api/client";
+import { useLocation } from "react-router-dom";
+import { clearCsrfToken, refreshCsrfToken, setUnauthorizedHandler } from "@/api/client";
+import { resetPrefetchCache } from "@/lib/prefetch";
 import { ApiClientError } from "@/lib/errors";
 import { fetchCurrentUser, loginUser, logoutUser, registerUser, verifyMfaChallenge } from "./api";
 import type { AuthUser, CredentialsInput, RegisterInput, RegisterResponse } from "./types";
@@ -42,19 +40,33 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const isGuestRoute =
+    location.pathname === "/demo" || location.pathname.startsWith("/demo/");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const lastUserIdRef = useRef<string | null>(null);
+  const checkedAuthRef = useRef(false);
 
   const clearSessionState = useCallback(() => {
     setUser(null);
     setStatus("unauthenticated");
     lastUserIdRef.current = null;
+    resetPrefetchCache();
     queryClient.clear();
   }, [queryClient]);
 
-  // Restore server-side session on page load/refresh and ensure CSRF token is ready.
+  // Restore server-side session on page load/refresh. Skip completely while browsing
+  // the browser-local /demo guest workspace so zero cloud auth/CSRF calls fire!
   useEffect(() => {
+    if (isGuestRoute) {
+      if (!checkedAuthRef.current) {
+        setStatus("unauthenticated");
+      }
+      return;
+    }
+    if (checkedAuthRef.current) return;
+    checkedAuthRef.current = true;
     let active = true;
     (async () => {
       try {
@@ -63,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(current);
         lastUserIdRef.current = current.userId;
         setStatus("authenticated");
-        await refreshCsrfToken().catch(() => {});
+        void refreshCsrfToken().catch(() => {});
       } catch (err) {
         if (!active) return;
         setUser(null);
@@ -71,13 +83,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof ApiClientError && err.status !== 401 && err.status !== 0) {
           toast.error(err.message);
         }
-        await refreshCsrfToken().catch(() => {});
+        void refreshCsrfToken().catch(() => {});
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [isGuestRoute]);
 
   // Handle mid-session 401 expiration or immediate suspension revocation cleanly.
   useEffect(() => {
@@ -101,14 +113,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSessionState]);
 
   const finalizeAuthenticatedSession = useCallback(
-    async (nextUserId: string | null): Promise<AuthUser> => {
-      // Session ID rotated and pre-login CSRF token invalidated — fetch fresh token immediately.
+    async (nextUserId: string | null, profileHint?: AuthUser | null): Promise<AuthUser> => {
+      // Session ID rotated and pre-login CSRF token invalidated — refresh CSRF in background
+      // (mutations automatically await refreshCsrfToken via axios interceptor if in flight).
       clearCsrfToken();
-      await refreshCsrfToken();
       if (lastUserIdRef.current && nextUserId && lastUserIdRef.current !== nextUserId) {
         queryClient.clear();
       }
-      const profile = await fetchCurrentUser();
+      if (profileHint) {
+        setUser(profileHint);
+        lastUserIdRef.current = profileHint.userId;
+        setStatus("authenticated");
+        void refreshCsrfToken().catch(() => {});
+        return profileHint;
+      }
+      const [profile] = await Promise.all([
+        fetchCurrentUser(),
+        refreshCsrfToken().catch(() => ""),
+      ]);
       setUser(profile);
       lastUserIdRef.current = profile.userId;
       setStatus("authenticated");
@@ -128,7 +150,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           expiresAt: result.challengeExpiresAt ?? null,
         };
       }
-      const profile = await finalizeAuthenticatedSession(result.userId);
+      const profileHint: AuthUser | null =
+        result.userId && result.email && result.accountStatus && result.approvalStatus && result.role
+          ? {
+              userId: result.userId,
+              email: result.email,
+              accountStatus: result.accountStatus,
+              approvalStatus: result.approvalStatus,
+              role: result.role,
+              emailVerified: Boolean(result.emailVerified),
+              emailVerifiedAt: result.emailVerifiedAt ?? null,
+              createdAt: result.createdAt ?? undefined,
+            }
+          : null;
+      const profile = await finalizeAuthenticatedSession(result.userId, profileHint);
       return { kind: "authenticated", user: profile };
     },
     [finalizeAuthenticatedSession]

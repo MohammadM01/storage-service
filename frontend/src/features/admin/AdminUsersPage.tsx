@@ -80,6 +80,10 @@ export default function AdminUsersPage() {
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [actionReason, setActionReason] = useState("");
+  const [approveQuotaPreset, setApproveQuotaPreset] = useState<string>("default");
+  const [approveCustomAmount, setApproveCustomAmount] = useState("500");
+  const [approveCustomUnit, setApproveCustomUnit] = useState<"MiB" | "GiB">("MiB");
+  const [approveQuotaError, setApproveQuotaError] = useState<string | null>(null);
 
   const [quotaTarget, setQuotaTarget] = useState<AdminUserRow | null>(null);
   const [quotaUnit, setQuotaUnit] = useState<"MiB" | "GiB">("MiB");
@@ -133,10 +137,15 @@ export default function AdminUsersPage() {
   };
 
   const singleActionMutation = useMutation({
-    mutationFn: async (vars: { type: Exclude<ConfirmActionType, "bulk-approve">; userId: string; reason: string }) => {
+    mutationFn: async (vars: {
+      type: Exclude<ConfirmActionType, "bulk-approve">;
+      userId: string;
+      reason: string;
+      maxQuotaBytes?: number;
+    }) => {
       switch (vars.type) {
         case "approve":
-          return approveAdminUser(vars.userId, vars.reason);
+          return approveAdminUser(vars.userId, vars.reason, vars.maxQuotaBytes);
         case "reject":
           return rejectAdminUser(vars.userId, vars.reason);
         case "suspend":
@@ -600,6 +609,8 @@ export default function AdminUsersPage() {
                                 }
                                 onClick={() => {
                                   setActionReason("");
+                                  setApproveQuotaPreset("default");
+                                  setApproveQuotaError(null);
                                   setConfirmState({ type: "approve", user: row });
                                 }}
                               >
@@ -755,6 +766,86 @@ export default function AdminUsersPage() {
             </DialogDescription>
           </DialogHeader>
 
+          {confirmState?.type === "approve" && (
+            <div className="space-y-2.5 rounded-xl border border-border bg-secondary/35 p-3.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-semibold">Initial storage quota</Label>
+                {confirmState.user && (
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    Current: {formatBytes(confirmState.user.maxQuotaBytes)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["default", "Keep default"],
+                    [String(100 * MIB), "100 MiB"],
+                    [String(250 * MIB), "250 MiB"],
+                    [String(500 * MIB), "500 MiB"],
+                    [String(1 * GIB), "1 GiB"],
+                    [String(2 * GIB), "2 GiB"],
+                    [String(5 * GIB), "5 GiB"],
+                    ["custom", "Custom"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setApproveQuotaPreset(value);
+                      setApproveQuotaError(null);
+                    }}
+                    className={cn(
+                      "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                      approveQuotaPreset === value
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {approveQuotaPreset === "custom" && (
+                <div className="flex items-center gap-2 pt-1">
+                  <Input
+                    type="number"
+                    min="1"
+                    step="any"
+                    aria-label="Custom quota amount"
+                    value={approveCustomAmount}
+                    onChange={(e) => {
+                      setApproveCustomAmount(e.target.value);
+                      setApproveQuotaError(null);
+                    }}
+                    className="h-8 w-28 font-mono text-xs"
+                    disabled={isBusy}
+                  />
+                  <select
+                    aria-label="Custom quota unit"
+                    value={approveCustomUnit}
+                    onChange={(e) => setApproveCustomUnit(e.target.value as "MiB" | "GiB")}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                    disabled={isBusy}
+                  >
+                    <option value="MiB">MiB</option>
+                    <option value="GiB">GiB</option>
+                  </select>
+                </div>
+              )}
+              {approveQuotaError && (
+                <p className="text-xs text-destructive">{approveQuotaError}</p>
+              )}
+              {platformBudget && (
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  Platform allocated: {formatBytes(platformBudget.allocatedQuotaBytes)} of {formatBytes(platformBudget.maxPlatformBytes)} budget.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="space-y-2 py-2">
             <Label htmlFor="admin-action-reason">Administrative note (optional)</Label>
             <Input
@@ -795,10 +886,32 @@ export default function AdminUsersPage() {
                     reason: actionReason,
                   });
                 } else if (confirmState.user) {
+                  let maxQuotaBytes: number | undefined;
+                  if (confirmState.type === "approve" && approveQuotaPreset !== "default") {
+                    if (approveQuotaPreset === "custom") {
+                      const num = Number(approveCustomAmount);
+                      if (!Number.isFinite(num) || num <= 0) {
+                        setApproveQuotaError("Enter a positive custom quota value.");
+                        return;
+                      }
+                      maxQuotaBytes = Math.round(num * (approveCustomUnit === "GiB" ? GIB : MIB));
+                    } else {
+                      maxQuotaBytes = Number(approveQuotaPreset);
+                    }
+                    const minRequired =
+                      confirmState.user.usedBytes + confirmState.user.reservedBytes;
+                    if (maxQuotaBytes < minRequired) {
+                      setApproveQuotaError(
+                        `Quota cannot be below used + reserved bytes (${formatBytes(minRequired)}).`
+                      );
+                      return;
+                    }
+                  }
                   singleActionMutation.mutate({
                     type: confirmState.type,
                     userId: confirmState.user.userId,
                     reason: actionReason,
+                    maxQuotaBytes,
                   });
                 }
               }}

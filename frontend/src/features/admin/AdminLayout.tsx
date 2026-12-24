@@ -26,7 +26,9 @@ export function AdminLayout() {
   const { data: pendingData } = useQuery({
     queryKey: [...ADMIN_QUERY_KEY, "pending-count"],
     queryFn: fetchAdminPendingCount,
-    refetchInterval: 30_000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   });
   const pendingCount = pendingData?.pendingCount ?? 0;
 
@@ -53,10 +55,10 @@ export function AdminLayout() {
                 end={tab.end}
                 className={({ isActive }) =>
                   cn(
-                    "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                    "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors",
                     isActive
-                      ? "bg-primary text-primary-foreground shadow-xs"
-                      : "bg-secondary/70 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      ? "bg-primary text-primary-foreground shadow-subtle"
+                      : "bg-card border border-border text-muted-foreground hover:bg-muted hover:text-foreground"
                   )
                 }
               >
@@ -68,10 +70,10 @@ export function AdminLayout() {
                       <span
                         aria-label={`${pendingCount} pending approval`}
                         className={cn(
-                          "rounded-md px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums",
+                          "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums",
                           isActive
-                            ? "bg-primary-foreground/20 text-primary-foreground"
-                            : "bg-warning/25 text-warning"
+                            ? "bg-brand-coral text-[#09090B]"
+                            : "bg-brand-coral/20 text-brand-coral-deep"
                         )}
                       >
                         {pendingCount}

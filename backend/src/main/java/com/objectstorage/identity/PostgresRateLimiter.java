@@ -14,12 +14,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * PostgreSQL-backed distributed {@link RateLimiter} safe across multiple JVMs:
@@ -67,6 +69,27 @@ public class PostgresRateLimiter implements RateLimiter {
     public record CleanupSummary(int deletedWindows, int deletedBuckets) {
     }
 
+    /**
+     * Executes atomic single-statement limiter SQL directly on auto-commit when no outer
+     * Spring transaction is active (eliminating 2 extra BEGIN/COMMIT network round trips per
+     * call on high-RTT cloud databases). Falls back to {@code REQUIRES_NEW} whenever an outer
+     * transaction is active so limiter accounting survives business rollbacks.
+     */
+    private <T> T execAtomic(Supplier<T> work) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            return txTemplate.execute(status -> work.get());
+        }
+        return work.get();
+    }
+
+    private void execAtomicVoid(Runnable work) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            txTemplate.executeWithoutResult(status -> work.run());
+        } else {
+            work.run();
+        }
+    }
+
     @Override
     public RateLimitDecision tryConsume(String key, int maxAttempts, Duration window) {
         validate(key, maxAttempts, window);
@@ -75,7 +98,7 @@ public class PostgresRateLimiter implements RateLimiter {
         long windowMs = Math.max(1L, window.toMillis());
         long start = System.nanoTime();
         try {
-            RateLimitDecision decision = txTemplate.execute(status -> {
+            RateLimitDecision decision = execAtomic(() -> {
                 List<Integer> allowed = jdbcTemplate.query("""
                         INSERT INTO rate_limit_windows (
                             bucket_key, policy_scope, failures, in_flight, window_expires_at, updated_at
@@ -128,7 +151,7 @@ public class PostgresRateLimiter implements RateLimiter {
         double initialAfterConsume = Math.max(0.0, capacity - 1.0);
         long start = System.nanoTime();
         try {
-            RateLimitDecision decision = txTemplate.execute(status -> {
+            RateLimitDecision decision = execAtomic(() -> {
                 List<Double> remaining = jdbcTemplate.query("""
                         INSERT INTO rate_limit_buckets (
                             bucket_key, policy_scope, tokens, capacity, refill_per_second, last_refill_at, expires_at
@@ -173,7 +196,7 @@ public class PostgresRateLimiter implements RateLimiter {
         long windowMs = Math.max(1L, window.toMillis());
         long start = System.nanoTime();
         try {
-            Permit permit = txTemplate.execute(status -> {
+            Permit permit = execAtomic(() -> {
                 List<java.sql.Timestamp> acquired = jdbcTemplate.query("""
                         INSERT INTO rate_limit_windows (
                             bucket_key, policy_scope, failures, in_flight, window_expires_at, updated_at
@@ -224,7 +247,7 @@ public class PostgresRateLimiter implements RateLimiter {
         String scope = RateLimitKeyHasher.boundedScope(permit.key());
         long windowMs = Math.max(1L, permit.window().toMillis());
         try {
-            txTemplate.executeWithoutResult(status -> jdbcTemplate.update("""
+            execAtomicVoid(() -> jdbcTemplate.update("""
                     INSERT INTO rate_limit_windows (
                         bucket_key, policy_scope, failures, in_flight, window_expires_at, updated_at
                     ) VALUES (?, ?, 1, 0, clock_timestamp() + (? * interval '1 millisecond'), clock_timestamp())
@@ -258,18 +281,23 @@ public class PostgresRateLimiter implements RateLimiter {
         String hashed = keyHasher.hashKey(permit.key());
         String scope = RateLimitKeyHasher.boundedScope(permit.key());
         try {
-            txTemplate.executeWithoutResult(status -> {
+            execAtomicVoid(() -> {
                 if (clearFailures) {
+                    // Single atomic CTE: reset failures, decrement in_flight, and prune empty row in 1 round trip.
                     jdbcTemplate.update("""
-                            UPDATE rate_limit_windows
-                            SET failures = 0,
-                                in_flight = GREATEST(0, in_flight - 1),
-                                updated_at = clock_timestamp()
-                            WHERE bucket_key = ?
-                            """, hashed);
-                    jdbcTemplate.update("""
-                            DELETE FROM rate_limit_windows
-                            WHERE bucket_key = ? AND failures = 0 AND in_flight = 0
+                            WITH upd AS (
+                                UPDATE rate_limit_windows
+                                SET failures = 0,
+                                    in_flight = GREATEST(0, in_flight - 1),
+                                    updated_at = clock_timestamp()
+                                WHERE bucket_key = ?
+                                RETURNING bucket_key, failures, in_flight
+                            )
+                            DELETE FROM rate_limit_windows w
+                            USING upd
+                            WHERE w.bucket_key = upd.bucket_key
+                              AND upd.failures = 0
+                              AND upd.in_flight = 0
                             """, hashed);
                 } else {
                     jdbcTemplate.update("""
@@ -297,7 +325,7 @@ public class PostgresRateLimiter implements RateLimiter {
         String hashed = keyHasher.hashKey(key);
         String scope = RateLimitKeyHasher.boundedScope(key);
         try {
-            return txTemplate.execute(status -> {
+            return execAtomic(() -> {
                 List<Long> retry = jdbcTemplate.query("""
                         SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))))::bigint
                         FROM rate_limit_windows

@@ -5,19 +5,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Folder,
+  Eye,
   FolderOpen,
   Search,
   Star,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { downloadFileContent } from "@/features/files/api";
 import { FOLDERS_QUERY_KEY } from "@/features/files/foldersApi";
-import { FileTypeIcon } from "@/features/files/FileTypeIcon";
+import { FileTypeIcon, FolderIconSvg } from "@/features/files/FileTypeIcon";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { toApiClientError } from "@/lib/errors";
 import { formatBytes, formatRelativeDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -37,6 +39,7 @@ const PAGE_SIZE = 20;
 export function StarredPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { openPreview } = useFilePreview();
 
   const [typeFilter, setTypeFilter] = useState<"ALL" | NavItemType>("ALL");
   const [searchInput, setSearchInput] = useState("");
@@ -114,6 +117,19 @@ export function StarredPage() {
     } finally {
       setBusyBulk(false);
     }
+  };
+
+  const openStarredPreview = (target: StarredItem) => {
+    const filesOnly = (data?.items ?? []).filter((it) => it.itemType === "FILE");
+    const previewItems = filesOnly.map((f) => ({
+      id: f.itemId,
+      displayName: f.displayName,
+      contentType: f.contentType ?? "application/octet-stream",
+      sizeBytes: f.sizeBytes ?? 0,
+      source: "cloud" as const,
+    }));
+    const idx = filesOnly.findIndex((f) => f.itemId === target.itemId);
+    openPreview(previewItems, Math.max(0, idx));
   };
 
   const handleDownload = async (item: StarredItem) => {
@@ -237,18 +253,18 @@ export function StarredPage() {
           </Button>
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card/50 px-6 py-14 text-center">
-          <Star className="mx-auto h-9 w-9 text-muted-foreground/60" />
-          <h2 className="mt-3 text-base font-medium text-foreground">No starred items yet</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Click the star icon on any file or folder in My Files to find it quickly here.
-          </p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate("/")}>
-            Browse My Files
-          </Button>
-        </div>
+        <EmptyState
+          variant="starred"
+          title="No starred items yet"
+          description="Star important files or folders in My Files so you can jump back to them instantly."
+          action={
+            <Button variant="outline" size="sm" onClick={() => navigate("/")}>
+              Browse My Files
+            </Button>
+          }
+        />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border bg-card">
+        <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border bg-muted/30 text-xs font-medium text-muted-foreground">
@@ -300,7 +316,7 @@ export function StarredPage() {
                             onClick={() => navigate(`/folders/${item.itemId}`)}
                             className="flex items-center gap-3 min-w-0 text-left hover:text-primary cursor-pointer"
                           >
-                            <Folder className="h-5 w-5 shrink-0 text-primary" />
+                            <FolderIconSvg className="h-6 w-7" />
                             <span className="truncate font-medium text-foreground">{item.displayName}</span>
                           </button>
                         ) : (
@@ -340,16 +356,28 @@ export function StarredPage() {
                           <FolderOpen className="h-4 w-4 text-muted-foreground" />
                         </Button>
                         {item.itemType === "FILE" && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`Download ${item.displayName}`}
-                            title="Download"
-                            onClick={() => void handleDownload(item)}
-                          >
+                          <>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Preview ${item.displayName}`}
+                              title="Preview"
+                              onClick={() => openStarredPreview(item)}
+                            >
+                              <Eye className="h-4 w-4 text-muted-foreground" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Download ${item.displayName}`}
+                              title="Download"
+                              onClick={() => void handleDownload(item)}
+                            >
                             <Download className="h-4 w-4 text-muted-foreground" />
-                          </Button>
+                            </Button>
+                          </>
                         )}
                         <Button
                           type="button"

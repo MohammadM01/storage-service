@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Copy, Download, History, Link2, Pencil, Trash2 } from "lucide-react";
+import { Copy, Download, Eye, History, Link2, Pencil, Trash2 } from "lucide-react";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ export function FileDetailsDrawer({
   onRequestRename,
   onRequestDelete,
 }: FileDetailsDrawerProps) {
+  const { openPreview } = useFilePreview();
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["files", "detail", file?.fileId],
     queryFn: () => fetchFileMetadata(file!.fileId, { recordAccess: true }),
@@ -144,12 +146,36 @@ export function FileDetailsDrawer({
         {file && (
           <div className="border-t border-border px-6 py-4 space-y-2">
             <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={() =>
+                  openPreview([
+                    {
+                      id: file.fileId,
+                      displayName: file.displayName,
+                      contentType: data?.metadata.contentType ?? file.contentType,
+                      sizeBytes: data?.metadata.sizeBytes ?? file.sizeBytes,
+                      updatedAt: data?.metadata.updatedAt ?? file.updatedAt,
+                      sha256: data?.metadata.sha256,
+                      versionId: data?.metadata.versionId,
+                      versionNumber: data?.metadata.versionNumber,
+                      source: "cloud",
+                    },
+                  ])
+                }
+              >
+                <Eye className="h-4 w-4" />
+                Preview
+              </Button>
               <Button className="flex-1" onClick={() => onDownload(file)}>
                 <Download className="h-4 w-4" />
                 Download
               </Button>
               <Button
                 variant="outline"
+                size="icon"
+                aria-label="Share file"
                 onClick={() =>
                   onRequestShare({
                     fileId: file.fileId,
@@ -160,7 +186,6 @@ export function FileDetailsDrawer({
                 }
               >
                 <Link2 className="h-4 w-4" />
-                Share
               </Button>
             </div>
             <div className="flex items-center gap-2">

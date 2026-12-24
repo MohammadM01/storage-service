@@ -301,6 +301,123 @@ public class UserSessionService {
         }
     }
 
+    public record SessionValidationSnapshot(
+            boolean allowed,
+            String revocationCode,
+            SessionUserState userState,
+            RegisteredUser userSummary
+    ) {
+        static SessionValidationSnapshot revoked(String code) {
+            return new SessionValidationSnapshot(false, code, null, null);
+        }
+    }
+
+    /**
+     * Single-round-trip combined validation of {@code user_sessions} revocation/expiry
+     * AND live {@code users} status/role/email-verification state, eliminating redundant
+     * sequential DB round trips on high-RTT cloud links while staying strictly real-time.
+     */
+    public SessionValidationSnapshot validateAndTouchWithUserState(UUID userId,
+                                                                   UUID publicSessionId,
+                                                                   String springSessionId) {
+        Instant now = nowMicros();
+        record CombinedRow(
+                UUID userId,
+                String email,
+                AccountStatus accountStatus,
+                ApprovalStatus approvalStatus,
+                UserRole role,
+                boolean emailVerified,
+                Instant emailVerifiedAt,
+                Instant createdAt,
+                UUID publicSessionId,
+                Instant revokedAt,
+                Instant expiresAt,
+                Instant lastActivityAt
+        ) {}
+
+        List<CombinedRow> rows = publicSessionId != null
+                ? jdbcTemplate.query("""
+                        SELECT u.user_id, u.email, u.account_status, u.approval_status, u.role,
+                               u.email_verified, u.email_verified_at, u.created_at,
+                               s.public_session_id, s.revoked_at, s.expires_at, s.last_activity_at
+                        FROM users u
+                        LEFT JOIN user_sessions s
+                          ON s.public_session_id = ? AND s.user_id = u.user_id
+                        WHERE u.user_id = ?
+                        """,
+                        (rs, i) -> new CombinedRow(
+                                rs.getObject("user_id", UUID.class),
+                                rs.getString("email"),
+                                AccountStatus.valueOf(rs.getString("account_status")),
+                                ApprovalStatus.valueOf(rs.getString("approval_status")),
+                                UserRole.valueOf(rs.getString("role")),
+                                rs.getBoolean("email_verified"),
+                                rs.getTimestamp("email_verified_at") != null ? rs.getTimestamp("email_verified_at").toInstant() : null,
+                                rs.getTimestamp("created_at").toInstant(),
+                                rs.getObject("public_session_id", UUID.class),
+                                rs.getTimestamp("revoked_at") != null ? rs.getTimestamp("revoked_at").toInstant() : null,
+                                rs.getTimestamp("expires_at") != null ? rs.getTimestamp("expires_at").toInstant() : null,
+                                rs.getTimestamp("last_activity_at") != null ? rs.getTimestamp("last_activity_at").toInstant() : null),
+                        publicSessionId, userId)
+                : jdbcTemplate.query("""
+                        SELECT u.user_id, u.email, u.account_status, u.approval_status, u.role,
+                               u.email_verified, u.email_verified_at, u.created_at,
+                               s.public_session_id, s.revoked_at, s.expires_at, s.last_activity_at
+                        FROM users u
+                        LEFT JOIN user_sessions s
+                          ON s.spring_session_id = ? AND s.user_id = u.user_id
+                        WHERE u.user_id = ?
+                        """,
+                        (rs, i) -> new CombinedRow(
+                                rs.getObject("user_id", UUID.class),
+                                rs.getString("email"),
+                                AccountStatus.valueOf(rs.getString("account_status")),
+                                ApprovalStatus.valueOf(rs.getString("approval_status")),
+                                UserRole.valueOf(rs.getString("role")),
+                                rs.getBoolean("email_verified"),
+                                rs.getTimestamp("email_verified_at") != null ? rs.getTimestamp("email_verified_at").toInstant() : null,
+                                rs.getTimestamp("created_at").toInstant(),
+                                rs.getObject("public_session_id", UUID.class),
+                                rs.getTimestamp("revoked_at") != null ? rs.getTimestamp("revoked_at").toInstant() : null,
+                                rs.getTimestamp("expires_at") != null ? rs.getTimestamp("expires_at").toInstant() : null,
+                                rs.getTimestamp("last_activity_at") != null ? rs.getTimestamp("last_activity_at").toInstant() : null),
+                        springSessionId, userId);
+
+        if (rows.isEmpty()) {
+            return new SessionValidationSnapshot(true, null, null, null);
+        }
+        CombinedRow row = rows.get(0);
+        if (row.publicSessionId() == null) {
+            if (publicSessionId != null) {
+                return SessionValidationSnapshot.revoked("SESSION_REVOKED");
+            }
+        } else {
+            if (row.revokedAt() != null || row.expiresAt() == null || !row.expiresAt().isAfter(now)) {
+                return SessionValidationSnapshot.revoked("SESSION_REVOKED");
+            }
+            int throttleSecs = properties.getActivityUpdateIntervalSeconds();
+            if (throttleSecs == 0 || !row.lastActivityAt().plusSeconds(throttleSecs).isAfter(now)) {
+                Timestamp ts = Timestamp.from(now);
+                Timestamp cutoff = Timestamp.from(now.minusSeconds(throttleSecs));
+                jdbcTemplate.update("""
+                        UPDATE user_sessions
+                        SET last_activity_at = GREATEST(created_at, ?)
+                        WHERE public_session_id = ?
+                          AND revoked_at IS NULL
+                          AND (? = 0 OR last_activity_at <= ?)
+                        """, ts, row.publicSessionId(), throttleSecs, cutoff);
+            }
+        }
+
+        SessionUserState state = new SessionUserState(
+                row.accountStatus(), row.approvalStatus(), row.role(), row.emailVerified());
+        RegisteredUser summary = new RegisteredUser(
+                row.userId(), row.email(), row.accountStatus().name(), row.approvalStatus().name(),
+                row.role().name(), row.emailVerified(), row.emailVerifiedAt(), row.createdAt());
+        return new SessionValidationSnapshot(true, null, state, summary);
+    }
+
     /**
      * Enforces non-revocation on every authenticated request (blocking in-flight resurrection)
      * and throttles {@code last_activity_at} writes to avoid per-request DB write amplification.

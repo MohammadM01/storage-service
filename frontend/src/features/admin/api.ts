@@ -60,9 +60,14 @@ export async function fetchAdminUsers(params: {
   return res.data;
 }
 
-export async function approveAdminUser(userId: string, reason?: string): Promise<UserActionResult> {
+export async function approveAdminUser(
+  userId: string,
+  reason?: string,
+  maxQuotaBytes?: number
+): Promise<UserActionResult> {
   const res = await apiClient.post<UserActionResult>(`/api/v1/admin/users/${userId}/approve`, {
     reason: reason?.trim() || undefined,
+    maxQuotaBytes: maxQuotaBytes ?? undefined,
   });
   return res.data;
 }

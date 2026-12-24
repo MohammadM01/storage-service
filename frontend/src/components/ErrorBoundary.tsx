@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { ObstrixLogo } from "@/components/ObstrixLogo";
 import { Button } from "@/components/ui/button";
 
 interface State {
@@ -19,13 +20,16 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-background p-6">
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-xs">
-            <h1 className="text-base font-semibold text-foreground">Something went wrong</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              An unexpected display error occurred. Reloading the page usually resolves it.
+        <div className="flex min-h-screen flex-col items-center justify-center bg-background p-6">
+          <ObstrixLogo size="md" className="mb-6" />
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-8 text-center shadow-panel">
+            <h1 className="font-display text-[19px] font-semibold tracking-[-0.015em] text-foreground">
+              Something went wrong
+            </h1>
+            <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
+              An unexpected display error occurred. Reloading the page usually restores your workspace safely.
             </p>
-            <Button className="mt-5" onClick={() => window.location.reload()}>
+            <Button className="mt-6" onClick={() => window.location.reload()}>
               Reload OBSTRIX
             </Button>
           </div>

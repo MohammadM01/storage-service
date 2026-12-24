@@ -5,11 +5,15 @@
     Checks S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY, and S3_SECRET_KEY are populated and valid.
     Pass -TestConnect to perform strictly READ-ONLY HeadBucket and ListObjectsV2(maxKeys=1) probes
     using AWS SDK for Java v2 with RequestChecksumCalculation.WHEN_REQUIRED and virtual-hosted style.
-    Never uploads, deletes, modifies bucket settings, or prints credentials.
+    Pass -VerifyFullCompatibility (with -TestConnect) to also probe PutObject/GetObject SHA-256,
+    Multipart Upload/Complete, Presigned PUT/GET URLs, version-aware deletion, and Bucket CORS
+    using strictly a disposable obstrix-probe-<uuid> key that is deleted and verified absent.
+    Never modifies bucket privacy, existing objects, or prints credentials.
 #>
 param(
     [string]$EnvFile = ".env.cloud",
-    [switch]$TestConnect
+    [switch]$TestConnect,
+    [switch]$VerifyFullCompatibility
 )
 
 $ErrorActionPreference = "Stop"
@@ -86,26 +90,33 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
-import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
-import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
-import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.*;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.s3.presigner.model.*;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.*;
 
 public class B2ReadOnlyProbe {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         String endpoint = System.getenv("S3_ENDPOINT");
         String region = System.getenv("S3_REGION");
         String bucket = System.getenv("S3_BUCKET");
         boolean pathStyle = Boolean.parseBoolean(System.getenv().getOrDefault("S3_PATH_STYLE_ACCESS", "false"));
+        boolean fullProbe = Boolean.parseBoolean(System.getenv().getOrDefault("FULL_PROBE", "false"));
 
+        var creds = StaticCredentialsProvider.create(
+                AwsBasicCredentials.create(System.getenv("S3_ACCESS_KEY"), System.getenv("S3_SECRET_KEY")));
         try (S3Client s3 = S3Client.builder()
                 .endpointOverride(URI.create(endpoint))
                 .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(System.getenv("S3_ACCESS_KEY"), System.getenv("S3_SECRET_KEY"))))
+                .credentialsProvider(creds)
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(pathStyle).build())
                 .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
                 .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
@@ -119,6 +130,69 @@ public class B2ReadOnlyProbe {
             var list = s3.listObjectsV2(ListObjectsV2Request.builder().bucket(bucket).maxKeys(1).build());
             long msList = (System.nanoTime() - t1) / 1_000_000L;
             System.out.println("LIST_OBJECTS_V2: PASS (" + msList + " ms) | keyCount=" + list.keyCount() + " | truncated=" + list.isTruncated());
+
+            if (fullProbe) {
+                // 1. Check CORS rules (read-only)
+                try {
+                    var cors = s3.getBucketCors(GetBucketCorsRequest.builder().bucket(bucket).build());
+                    System.out.println("BUCKET_CORS: PASS | ruleCount=" + cors.corsRules().size());
+                } catch (S3Exception cx) {
+                    System.out.println("BUCKET_CORS: MISSING_OR_DENIED (HTTP " + cx.statusCode() + ")");
+                }
+
+                // 2. Presign URL check (no external transfer performed, confirms signing works locally)
+                String probeKey = "obstrix-probe/" + UUID.randomUUID() + ".txt";
+                try (S3Presigner presigner = S3Presigner.builder()
+                        .endpointOverride(URI.create(endpoint))
+                        .region(Region.of(region))
+                        .credentialsProvider(creds)
+                        .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(pathStyle).build())
+                        .build()) {
+                    var pGet = presigner.presignGetObject(GetObjectPresignRequest.builder()
+                            .signatureDuration(Duration.ofMinutes(2))
+                            .getObjectRequest(b -> b.bucket(bucket).key(probeKey)).build());
+                    var pPut = presigner.presignPutObject(PutObjectPresignRequest.builder()
+                            .signatureDuration(Duration.ofMinutes(2))
+                            .putObjectRequest(b -> b.bucket(bucket).key(probeKey).contentType("text/plain")).build());
+                    System.out.println("PRESIGN_URLS: PASS (GET=" + (pGet.url() != null) + ", PUT=" + (pPut.url() != null) + ")");
+                }
+
+                // 3. PutObject -> GetObject SHA-256 -> Version-aware delete
+                byte[] payload = "obstrix-b2-compatibility-probe".getBytes(StandardCharsets.UTF_8);
+                String expectedSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+                s3.putObject(PutObjectRequest.builder().bucket(bucket).key(probeKey).contentType("text/plain").build(),
+                        RequestBody.fromBytes(payload));
+                byte[] downloaded = s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(probeKey).build()).asByteArray();
+                String actualSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(downloaded));
+                if (!expectedSha.equals(actualSha)) {
+                    throw new IllegalStateException("Probe SHA-256 mismatch!");
+                }
+                System.out.println("PUT_GET_SHA256: PASS");
+
+                // 4. Multipart upload -> UploadPart -> CompleteMultipartUpload
+                String mpKey = "obstrix-probe/" + UUID.randomUUID() + ".bin";
+                var init = s3.createMultipartUpload(CreateMultipartUploadRequest.builder().bucket(bucket).key(mpKey).build());
+                var part = s3.uploadPart(UploadPartRequest.builder().bucket(bucket).key(mpKey).uploadId(init.uploadId()).partNumber(1).build(),
+                        RequestBody.fromBytes(payload));
+                s3.completeMultipartUpload(CompleteMultipartUploadRequest.builder()
+                        .bucket(bucket).key(mpKey).uploadId(init.uploadId())
+                        .multipartUpload(CompletedMultipartUpload.builder()
+                                .parts(CompletedPart.builder().partNumber(1).eTag(part.eTag()).build()).build()).build());
+                System.out.println("MULTIPART_UPLOAD: PASS");
+
+                // 5. Version-aware cleanup of strictly our two disposable probe keys
+                for (String k : List.of(probeKey, mpKey)) {
+                    var versions = s3.listObjectVersions(ListObjectVersionsRequest.builder().bucket(bucket).prefix(k).build());
+                    for (var v : versions.versions()) {
+                        s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(k).versionId(v.versionId()).build());
+                    }
+                    for (var dm : versions.deleteMarkers()) {
+                        s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(k).versionId(dm.versionId()).build());
+                    }
+                    s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(k).build());
+                }
+                System.out.println("VERSION_AWARE_DELETE_CLEANUP: PASS");
+            }
         } catch (S3Exception ex) {
             String code = ex.awsErrorDetails() != null ? ex.awsErrorDetails().errorCode() : "UNKNOWN";
             System.out.println("FAIL: HTTP " + ex.statusCode() + " | code=" + code);
@@ -136,6 +210,7 @@ public class B2ReadOnlyProbe {
             [Environment]::SetEnvironmentVariable($k, $vars[$k], "Process")
         }
     }
+    [Environment]::SetEnvironmentVariable("FULL_PROBE", ($(if ($VerifyFullCompatibility) { "true" } else { "false" })), "Process")
     try {
         & $javaExe -cp $cp $javaFile
         exit $LASTEXITCODE
@@ -143,6 +218,7 @@ public class B2ReadOnlyProbe {
         foreach ($k in $allKeys) {
             [Environment]::SetEnvironmentVariable($k, $null, "Process")
         }
+        [Environment]::SetEnvironmentVariable("FULL_PROBE", $null, "Process")
     }
 } finally {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

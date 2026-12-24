@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
-  Clock,
   Download,
+  Eye,
   FolderOpen,
   ShieldCheck,
   Star,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,6 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { downloadFileContent } from "@/features/files/api";
 import { FOLDERS_QUERY_KEY } from "@/features/files/foldersApi";
 import { FileTypeIcon } from "@/features/files/FileTypeIcon";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { toApiClientError } from "@/lib/errors";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -61,6 +63,7 @@ const GROUP_ORDER = ["Today", "Yesterday", "Previous 7 Days", "Previous 30 Days"
 export function RecentPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { openPreview } = useFilePreview();
 
   const [page, setPage] = useState(1);
   const [clearOpen, setClearOpen] = useState(false);
@@ -142,6 +145,20 @@ export function RecentPage() {
     } catch (err) {
       toast.error(toApiClientError(err).message);
     }
+  };
+
+  const openRecentPreview = (target: RecentFileItem) => {
+    const all = data?.items ?? [];
+    const previewItems = all.map((r) => ({
+      id: r.fileId,
+      displayName: r.displayName,
+      contentType: r.contentType,
+      sizeBytes: r.sizeBytes,
+      updatedAt: r.lastAccessedAt,
+      source: "cloud" as const,
+    }));
+    const idx = all.findIndex((r) => r.fileId === target.fileId);
+    openPreview(previewItems, Math.max(0, idx));
   };
 
   const handleDownload = async (item: RecentFileItem) => {
@@ -230,16 +247,16 @@ export function RecentPage() {
           </Button>
         </div>
       ) : grouped.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border bg-card/50 px-6 py-14 text-center">
-          <Clock className="mx-auto h-9 w-9 text-muted-foreground/60" />
-          <h2 className="mt-3 text-base font-medium text-foreground">No recent files yet</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Open file details, access versions, or download files from My Files to see them here.
-          </p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate("/")}>
-            Browse My Files
-          </Button>
-        </div>
+        <EmptyState
+          variant="recent"
+          title="No recent files yet"
+          description="Open file details, inspect versions, or download files from My Files to build your history."
+          action={
+            <Button variant="outline" size="sm" onClick={() => navigate("/")}>
+              Browse My Files
+            </Button>
+          }
+        />
       ) : (
         <div className="space-y-5">
           {grouped.map((group) => (
@@ -299,6 +316,16 @@ export function RecentPage() {
                         onClick={() => navigate(folderLocationPath(item.parentFolderId))}
                       >
                         <FolderOpen className="h-4 w-4 text-muted-foreground" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Preview ${item.displayName}`}
+                        title="Preview"
+                        onClick={() => openRecentPreview(item)}
+                      >
+                        <Eye className="h-4 w-4 text-muted-foreground" />
                       </Button>
                       <Button
                         type="button"

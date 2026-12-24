@@ -137,6 +137,29 @@ public class S3StorageAdapter implements ObjectStoragePort {
     }
 
     @Override
+    public StorageResult<ObjectStreamHandle> getObjectRange(String objectKey, long start, long endInclusive) {
+        Objects.requireNonNull(objectKey, "objectKey must not be null");
+        if (start < 0L || endInclusive < start) {
+            throw new IllegalArgumentException("Invalid byte range: " + start + "-" + endInclusive);
+        }
+        try {
+            ResponseInputStream<GetObjectResponse> stream = s3Client.getObject(
+                    GetObjectRequest.builder()
+                            .bucket(bucket)
+                            .key(objectKey)
+                            .range("bytes=" + start + "-" + endInclusive)
+                            .build());
+            GetObjectResponse resp = stream.response();
+            long size = resp.contentLength() != null ? resp.contentLength() : (endInclusive - start + 1L);
+            ObjectMetadata metadata = new ObjectMetadata(
+                    size, resp.eTag(), resp.checksumSHA256(), resp.contentType());
+            return StorageResult.success(new ObjectStreamHandle(stream, metadata));
+        } catch (RuntimeException ex) {
+            return S3ErrorClassifier.classify(ex, S3ErrorClassifier.Operation.GET);
+        }
+    }
+
+    @Override
     public StorageResult<ObjectMetadata> headObject(String objectKey) {
         Objects.requireNonNull(objectKey, "objectKey must not be null");
         try {

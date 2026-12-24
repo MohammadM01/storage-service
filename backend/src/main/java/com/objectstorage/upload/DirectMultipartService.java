@@ -174,7 +174,21 @@ public class DirectMultipartService {
             if (!authService.isUserActive(ownerUserId)) {
                 throw accountDisabled();
             }
-            Map<String, Object> r = loadOwnedMultipartSession(ownerUserId, uploadId);
+            // Fetch session + existing part in one single round trip (saves ~1 RTT per part on cloud links).
+            List<Map<String, Object>> joined = jdbcTemplate.queryForList("""
+                    SELECT s.object_key, s.provider_upload_id, s.expected_size_bytes, s.part_size_bytes,
+                           s.total_parts, s.declared_filename, s.target_file_id,
+                           s.target_version_id, s.session_state, s.expires_at,
+                           p.verification_state AS part_verification_state, p.sha256_hex AS part_sha256_hex
+                    FROM upload_sessions s
+                    LEFT JOIN upload_parts p
+                      ON p.upload_id = s.upload_id AND p.part_number = ?
+                    WHERE s.upload_id = ? AND s.owner_user_id = ? AND s.upload_mode = 'MULTIPART'
+                    """, partNumber, uploadId, ownerUserId);
+            if (joined.isEmpty()) {
+                throw uploadNotFound();
+            }
+            Map<String, Object> r = joined.get(0);
             String state = (String) r.get("session_state");
             if (!"UPLOADING".equals(state)) {
                 throw new ApiException(HttpStatus.CONFLICT, "upload-state-conflict", "Upload State Conflict",
@@ -198,15 +212,10 @@ public class DirectMultipartService {
             }
 
             // Prevent overwriting an already VERIFIED part with conflicting content.
-            List<Object[]> existing = jdbcTemplate.query("""
-                    SELECT verification_state, sha256_hex FROM upload_parts
-                    WHERE upload_id = ? AND part_number = ?
-                    """, (rs, i) -> new Object[]{rs.getString(1), rs.getString(2)}, uploadId, partNumber);
-            if (!existing.isEmpty() && "VERIFIED".equals(existing.get(0)[0]) && existing.get(0)[1] != null) {
-                String existingSha = (String) existing.get(0)[1];
-                if (!existingSha.equals(partShaHex)) {
-                    throw partConflict(partNumber);
-                }
+            String existingState = (String) r.get("part_verification_state");
+            String existingSha = (String) r.get("part_sha256_hex");
+            if ("VERIFIED".equals(existingState) && existingSha != null && !existingSha.equals(partShaHex)) {
+                throw partConflict(partNumber);
             }
 
             Duration remaining = Duration.between(now, expiresAt);
@@ -361,7 +370,9 @@ public class DirectMultipartService {
             throw partConflict(partNumber);
         }
 
-        boolean idempotent = Boolean.TRUE.equals(tx.execute(status -> {
+        record ConfirmTxOut(boolean idempotent, long verifiedBytes, int completedParts) {}
+
+        ConfirmTxOut out = tx.execute(status -> {
             List<Object[]> sessionCheck = jdbcTemplate.query("""
                     SELECT session_state, fencing_token FROM upload_sessions
                     WHERE upload_id = ? AND owner_user_id = ?
@@ -378,6 +389,7 @@ public class DirectMultipartService {
                     """, (rs, i) -> new Object[]{rs.getString(1), rs.getString(2), rs.getString(3)},
                     uploadId, partNumber);
 
+            boolean replay = false;
             if (!existing.isEmpty() && "VERIFIED".equals(existing.get(0)[0])) {
                 String oldEtag = (String) existing.get(0)[1];
                 String oldSha = (String) existing.get(0)[2];
@@ -387,49 +399,57 @@ public class DirectMultipartService {
                 if (oldSha != null && normalizedReportedSha != null && !oldSha.equals(normalizedReportedSha)) {
                     throw partConflict(partNumber);
                 }
-                return true;
+                replay = true;
+            } else {
+                Instant now = nowMicros();
+                Timestamp ts = Timestamp.from(now);
+                jdbcTemplate.update("""
+                        INSERT INTO upload_parts (upload_id, part_number, size_bytes, etag, sha256_hex, verification_state, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'VERIFIED', ?)
+                        ON CONFLICT (upload_id, part_number) DO UPDATE SET
+                            size_bytes = EXCLUDED.size_bytes,
+                            etag = EXCLUDED.etag,
+                            sha256_hex = COALESCE(EXCLUDED.sha256_hex, upload_parts.sha256_hex),
+                            verification_state = 'VERIFIED',
+                            updated_at = EXCLUDED.updated_at
+                        """, uploadId, partNumber, actual.sizeBytes(), actual.eTag(), normalizedReportedSha, ts);
+
+                // Genuine provider-verified activity advances last_activity_at.
+                jdbcTemplate.update("""
+                        UPDATE upload_sessions
+                        SET last_activity_at = GREATEST(last_activity_at, ?),
+                            updated_at = GREATEST(updated_at, ?)
+                        WHERE upload_id = ? AND session_state = 'UPLOADING' AND fencing_token = ?
+                        """, ts, ts, uploadId, ctx.fencingToken());
+
+                activityService.recordMultipartEvent(
+                        ownerUserId, ctx.fileId(), ctx.versionId(), uploadId, ctx.filename(),
+                        ActivityEventType.DIRECT_PART_CONFIRMED, actual.sizeBytes(), null, null);
             }
 
-            Instant now = nowMicros();
-            Timestamp ts = Timestamp.from(now);
-            jdbcTemplate.update("""
-                    INSERT INTO upload_parts (upload_id, part_number, size_bytes, etag, sha256_hex, verification_state, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'VERIFIED', ?)
-                    ON CONFLICT (upload_id, part_number) DO UPDATE SET
-                        size_bytes = EXCLUDED.size_bytes,
-                        etag = EXCLUDED.etag,
-                        sha256_hex = COALESCE(EXCLUDED.sha256_hex, upload_parts.sha256_hex),
-                        verification_state = 'VERIFIED',
-                        updated_at = EXCLUDED.updated_at
-                    """, uploadId, partNumber, actual.sizeBytes(), actual.eTag(), normalizedReportedSha, ts);
+            // Compute stats inside the same connection/transaction (eliminates extra standalone round trip).
+            Map<String, Object> stats = jdbcTemplate.queryForMap("""
+                    SELECT COALESCE(SUM(size_bytes), 0) AS vb, COUNT(*) AS cp
+                    FROM upload_parts
+                    WHERE upload_id = ? AND verification_state = 'VERIFIED'
+                    """, uploadId);
+            return new ConfirmTxOut(
+                    replay,
+                    ((Number) stats.get("vb")).longValue(),
+                    ((Number) stats.get("cp")).intValue());
+        });
 
-            // Genuine provider-verified activity advances last_activity_at.
-            jdbcTemplate.update("""
-                    UPDATE upload_sessions
-                    SET last_activity_at = GREATEST(last_activity_at, ?),
-                        updated_at = GREATEST(updated_at, ?)
-                    WHERE upload_id = ? AND session_state = 'UPLOADING' AND fencing_token = ?
-                    """, ts, ts, uploadId, ctx.fencingToken());
-
-            activityService.recordMultipartEvent(
-                    ownerUserId, ctx.fileId(), ctx.versionId(), uploadId, ctx.filename(),
-                    ActivityEventType.DIRECT_PART_CONFIRMED, actual.sizeBytes(), null, null);
-            return false;
-        }));
-
-        Map<String, Object> stats = jdbcTemplate.queryForMap("""
-                SELECT COALESCE(SUM(size_bytes), 0) AS vb, COUNT(*) AS cp
-                FROM upload_parts
-                WHERE upload_id = ? AND verification_state = 'VERIFIED'
-                """, uploadId);
+        if (out == null) {
+            throw uploadNotFound();
+        }
         return new ConfirmPartResult(
-                idempotent,
+                out.idempotent(),
                 uploadId,
                 partNumber,
                 actual.sizeBytes(),
                 "VERIFIED",
-                ((Number) stats.get("vb")).longValue(),
-                ((Number) stats.get("cp")).intValue(),
+                out.verifiedBytes(),
+                out.completedParts(),
                 ctx.totalParts());
     }
 

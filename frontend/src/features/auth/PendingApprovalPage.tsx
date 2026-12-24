@@ -19,12 +19,13 @@ function PendingReviewIllustration() {
         aria-hidden="true"
       >
         {/* Layered folded storage cards echoing the OBSTRIX identity */}
-        <rect x="10" y="13" width="28" height="22" rx="4" fill="currentColor" className="text-brand-rose/35" />
-        <rect x="14" y="18" width="28" height="22" rx="4" fill="currentColor" className="text-primary/20 stroke-primary/40" strokeWidth="1.25" />
+        <rect x="10" y="13" width="28" height="22" rx="4" fill="currentColor" className="text-brand-turquoise/35" />
+        <rect x="14" y="18" width="28" height="22" rx="4" fill="currentColor" className="text-primary/18 stroke-primary/45" strokeWidth="1.25" />
         <circle cx="38" cy="36" r="10" className="fill-primary" />
         <path
           d="M38 31.5V36L41 37.8"
-          stroke="#F7F2F4"
+          stroke="currentColor"
+          className="text-primary-foreground"
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"

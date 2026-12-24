@@ -40,6 +40,7 @@ export interface LoginResponse {
   role: UserRole | null;
   emailVerified: boolean;
   emailVerifiedAt?: string | null;
+  createdAt?: string | null;
   mfaRequired?: boolean;
   challengeId?: string | null;
   challengeExpiresAt?: string | null;

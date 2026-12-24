@@ -24,6 +24,9 @@ import java.util.Objects;
 class SessionValidationFilter extends OncePerRequestFilter {
 
     static final String ABSOLUTE_EXPIRES_AT_ATTR = "objectstorage.session.absoluteExpiresAt";
+    static final String REQUEST_USER_STATE_ATTR = "objectstorage.request.sessionUserState";
+    static final String REQUEST_USER_STATE_OWNER_ATTR = "objectstorage.request.sessionUserStateOwner";
+    static final String REQUEST_USER_SUMMARY_ATTR = "objectstorage.request.userSummary";
 
     private final AuthService authService;
     private final UserSessionService userSessionService;
@@ -79,11 +82,12 @@ class SessionValidationFilter extends OncePerRequestFilter {
                     return;
                 }
             } else {
-                // Enforce server-side revocation (blocking in-flight resurrection) and throttle last-activity updates.
+                // Combined single-round-trip revocation + live account-state check (strictly per-request).
+                SessionUserState state;
                 if (userSessionService != null && session != null) {
                     java.util.UUID pubId = session.getAttribute(UserSessionService.PUBLIC_SESSION_ID_ATTR) instanceof java.util.UUID u ? u : null;
-                    var touch = userSessionService.validateAndTouch(user.userId(), pubId, session.getId());
-                    if (!touch.allowed()) {
+                    var snapshot = userSessionService.validateAndTouchWithUserState(user.userId(), pubId, session.getId());
+                    if (!snapshot.allowed()) {
                         invalidateAndClear(session);
                         if (!isPublicAuthEntry(request)) {
                             problemDetailFactory.writeResponse(
@@ -96,10 +100,18 @@ class SessionValidationFilter extends OncePerRequestFilter {
                                     "SESSION_REVOKED");
                             return;
                         }
+                        state = null;
+                    } else {
+                        state = snapshot.userState();
+                        if (snapshot.userSummary() != null) {
+                            request.setAttribute(REQUEST_USER_SUMMARY_ATTR, snapshot.userSummary());
+                        }
                     }
+                } else {
+                    state = authService.findSessionUserState(user.userId()).orElse(null);
                 }
-                var stateOpt = authService.findSessionUserState(user.userId());
-                if (stateOpt.isEmpty()) {
+
+                if (state == null) {
                     invalidateAndClear(session);
                     if (!isPublicAuthEntry(request)) {
                         problemDetailFactory.writeResponse(
@@ -113,7 +125,8 @@ class SessionValidationFilter extends OncePerRequestFilter {
                         return;
                     }
                 } else {
-                    SessionUserState state = stateOpt.get();
+                    request.setAttribute(REQUEST_USER_STATE_OWNER_ATTR, user.userId());
+                    request.setAttribute(REQUEST_USER_STATE_ATTR, state);
                     if (state.accountStatus() != AccountStatus.ACTIVE || state.role() != user.role()) {
                         invalidateAndClear(session);
                         if (!isPublicAuthEntry(request)) {

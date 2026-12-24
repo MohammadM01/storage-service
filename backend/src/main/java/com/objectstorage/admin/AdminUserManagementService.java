@@ -111,8 +111,19 @@ public class AdminUserManagementService {
 
     @Transactional
     public UserActionResult approveUser(UUID actorUserId, UUID targetUserId, String rawReason) {
+        return approveUser(actorUserId, targetUserId, rawReason, null);
+    }
+
+    @Transactional
+    public UserActionResult approveUser(UUID actorUserId,
+                                        UUID targetUserId,
+                                        String rawReason,
+                                        Long initialQuotaBytes) {
         Objects.requireNonNull(actorUserId, "actorUserId must not be null");
         Objects.requireNonNull(targetUserId, "targetUserId must not be null");
+        if (initialQuotaBytes != null && initialQuotaBytes <= 0L) {
+            throw invalidParam("Initial storage quota must be positive.");
+        }
         String reason = sanitizeReason(rawReason);
         Instant now = nowMicros();
 
@@ -133,6 +144,14 @@ public class AdminUserManagementService {
                     "Cannot approve this account until the user verifies their email address.");
         }
 
+        Long previousQuota = null;
+        Long appliedQuota = null;
+        if (initialQuotaBytes != null) {
+            QuotaUpdateResult quotaRes = quotaService.updateUserQuota(targetUserId, initialQuotaBytes);
+            previousQuota = quotaRes.previousQuotaBytes();
+            appliedQuota = quotaRes.newQuotaBytes();
+        }
+
         Timestamp ts = Timestamp.from(now);
         jdbcTemplate.update("""
                 UPDATE users
@@ -143,7 +162,11 @@ public class AdminUserManagementService {
                 """, ts, ts, targetUserId);
 
         insertAudit(actorUserId, targetUserId, "APPROVE",
-                target.approvalStatus(), "APPROVED", null, null, reason, now);
+                target.approvalStatus(), "APPROVED", previousQuota, appliedQuota, reason, now);
+        if (appliedQuota != null && !Objects.equals(previousQuota, appliedQuota)) {
+            insertAudit(actorUserId, targetUserId, "QUOTA_UPDATE",
+                    null, null, previousQuota, appliedQuota, reason, now);
+        }
 
         return new UserActionResult(
                 target.userId(), target.email(), target.approvalStatus(), "APPROVED", true, 0, 0, 0);

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, ChevronLeft, ChevronRight, Link2, Loader2 } from "lucide-react";
+import { Ban, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -102,15 +103,11 @@ export function SharesPage() {
       )}
 
       {!isLoading && !isError && items.length === 0 && (
-        <div className="flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-card/50 px-6 py-14 text-center">
-          <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-secondary text-muted-foreground">
-            <Link2 className="h-5 w-5" strokeWidth={1.75} />
-          </span>
-          <h2 className="mt-4 text-base font-semibold text-foreground">No sharing links yet</h2>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            Open any file&rsquo;s menu or version history in My Files to generate an expiring, revocable link.
-          </p>
-        </div>
+        <EmptyState
+          variant="shares"
+          title="No sharing links yet"
+          description="Open any file's menu or version history in My Files to generate an expiring, revocable link."
+        />
       )}
 
       {!isLoading && !isError && items.length > 0 && (

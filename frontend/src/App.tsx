@@ -4,35 +4,73 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { DocumentTitleManager } from "@/components/DocumentTitleManager";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { NotFoundPage } from "@/components/NotFoundPage";
 import { ThemeProvider, useTheme } from "@/components/ThemeProvider";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ActivityPage } from "@/features/activity/ActivityPage";
-import { AdminLayout } from "@/features/admin/AdminLayout";
-import { AdminRoute } from "@/features/admin/AdminRoute";
 import { AuthProvider, useAuth } from "@/features/auth/AuthContext";
-import { CheckEmailPage } from "@/features/auth/CheckEmailPage";
-import { ForgotPasswordPage } from "@/features/auth/ForgotPasswordPage";
+import { WorkspaceBootstrapProvider } from "@/features/workspace/WorkspaceBootstrapContext";
 import { LoginPage } from "@/features/auth/LoginPage";
-import { PendingApprovalPage } from "@/features/auth/PendingApprovalPage";
 import { ProtectedRoute } from "@/features/auth/ProtectedRoute";
-import { RecoverAccountPage } from "@/features/auth/RecoverAccountPage";
-import { RegisterPage } from "@/features/auth/RegisterPage";
-import { ResetPasswordPage } from "@/features/auth/ResetPasswordPage";
-import { SecuritySettingsPage } from "@/features/auth/SecuritySettingsPage";
-import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage";
 import { FileClipboardProvider } from "@/features/files/FileClipboardContext";
-import { FilesPage } from "@/features/files/FilesPage";
 import { OperationProgressProvider } from "@/features/files/OperationProgressContext";
-import { TrashPage } from "@/features/files/TrashPage";
-import { RecentPage } from "@/features/navigation/RecentPage";
-import { StarredPage } from "@/features/navigation/StarredPage";
-import { NotificationsPage } from "@/features/notifications/NotificationsPage";
-import { SharesPage } from "@/features/shares/SharesPage";
+import { FilePreviewProvider } from "@/features/preview/FilePreviewContext";
 import { UploadProvider } from "@/features/uploads/UploadContext";
-import { AppLayout } from "@/layouts/AppLayout";
 
-// Lazy-load chart-heavy admin pages so standard users never download Recharts.
+// Route-level code splitting: login stays eager so unauthenticated visits never download
+// the file manager, upload engine, QR generator, or Recharts bundles.
+const RegisterPage = lazy(() =>
+  import("@/features/auth/RegisterPage").then((m) => ({ default: m.RegisterPage }))
+);
+const ForgotPasswordPage = lazy(() =>
+  import("@/features/auth/ForgotPasswordPage").then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import("@/features/auth/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage }))
+);
+const RecoverAccountPage = lazy(() =>
+  import("@/features/auth/RecoverAccountPage").then((m) => ({ default: m.RecoverAccountPage }))
+);
+const CheckEmailPage = lazy(() =>
+  import("@/features/auth/CheckEmailPage").then((m) => ({ default: m.CheckEmailPage }))
+);
+const VerifyEmailPage = lazy(() =>
+  import("@/features/auth/VerifyEmailPage").then((m) => ({ default: m.VerifyEmailPage }))
+);
+const PendingApprovalPage = lazy(() =>
+  import("@/features/auth/PendingApprovalPage").then((m) => ({ default: m.PendingApprovalPage }))
+);
+const AppLayout = lazy(() =>
+  import("@/layouts/AppLayout").then((m) => ({ default: m.AppLayout }))
+);
+const FilesPage = lazy(() =>
+  import("@/features/files/FilesPage").then((m) => ({ default: m.FilesPage }))
+);
+const RecentPage = lazy(() =>
+  import("@/features/navigation/RecentPage").then((m) => ({ default: m.RecentPage }))
+);
+const StarredPage = lazy(() =>
+  import("@/features/navigation/StarredPage").then((m) => ({ default: m.StarredPage }))
+);
+const SharesPage = lazy(() =>
+  import("@/features/shares/SharesPage").then((m) => ({ default: m.SharesPage }))
+);
+const ActivityPage = lazy(() =>
+  import("@/features/activity/ActivityPage").then((m) => ({ default: m.ActivityPage }))
+);
+const TrashPage = lazy(() =>
+  import("@/features/files/TrashPage").then((m) => ({ default: m.TrashPage }))
+);
+const NotificationsPage = lazy(() =>
+  import("@/features/notifications/NotificationsPage").then((m) => ({ default: m.NotificationsPage }))
+);
+const SecuritySettingsPage = lazy(() =>
+  import("@/features/auth/SecuritySettingsPage").then((m) => ({ default: m.SecuritySettingsPage }))
+);
+const AdminRoute = lazy(() =>
+  import("@/features/admin/AdminRoute").then((m) => ({ default: m.AdminRoute }))
+);
+const AdminLayout = lazy(() =>
+  import("@/features/admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
+);
 const AdminOverviewPage = lazy(() => import("@/features/admin/AdminOverviewPage"));
 const AdminUsersPage = lazy(() => import("@/features/admin/AdminUsersPage"));
 const AdminStoragePage = lazy(() => import("@/features/admin/AdminStoragePage"));
@@ -40,14 +78,36 @@ const AdminTransfersPage = lazy(() => import("@/features/admin/AdminTransfersPag
 const AdminAuditPage = lazy(() => import("@/features/admin/AdminAuditPage"));
 const AdminHealthPage = lazy(() => import("@/features/admin/AdminHealthPage"));
 const AdminSecurityPage = lazy(() => import("@/features/admin/AdminSecurityPage"));
+const NotFoundPage = lazy(() =>
+  import("@/components/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
+);
+const GuestWorkspacePage = lazy(() =>
+  import("@/features/guest/GuestWorkspacePage").then((m) => ({ default: m.GuestWorkspacePage }))
+);
 
-function AdminFallback() {
+function RouteFallback() {
   return (
     <div className="space-y-4">
-      <Skeleton className="h-9 w-48" />
-      <Skeleton className="h-64 rounded-xl" />
+      <Skeleton className="h-8 w-44 rounded-lg" />
+      <Skeleton className="h-52 rounded-2xl" />
     </div>
   );
+}
+
+function ShellFallback() {
+  return (
+    <div className="flex min-h-screen bg-background">
+      <div className="hidden lg:block lg:w-[248px] bg-sidebar border-r border-sidebar-border" />
+      <div className="flex-1 p-6 lg:p-8 space-y-5">
+        <Skeleton className="h-9 w-56 rounded-lg" />
+        <Skeleton className="h-64 rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+function AuthFallback() {
+  return <div className="min-h-screen bg-background" />;
 }
 
 const queryClient = new QueryClient({
@@ -55,7 +115,9 @@ const queryClient = new QueryClient({
     queries: {
       retry: 1,
       refetchOnWindowFocus: false,
-      staleTime: 10_000,
+      refetchOnReconnect: true,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
     },
     mutations: {
       // Never blindly retry state-changing requests.
@@ -73,11 +135,15 @@ function ScopedUploadProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const scopeKey = user?.userId ?? "anon";
   return (
-    <UploadProvider key={`uploads-${scopeKey}`}>
-      <FileClipboardProvider key={`clipboard-${scopeKey}`}>
-        <OperationProgressProvider key={`ops-${scopeKey}`}>{children}</OperationProgressProvider>
-      </FileClipboardProvider>
-    </UploadProvider>
+    <FilePreviewProvider>
+      <WorkspaceBootstrapProvider key={`bootstrap-${scopeKey}`}>
+        <UploadProvider key={`uploads-${scopeKey}`}>
+          <FileClipboardProvider key={`clipboard-${scopeKey}`}>
+            <OperationProgressProvider key={`ops-${scopeKey}`}>{children}</OperationProgressProvider>
+          </FileClipboardProvider>
+        </UploadProvider>
+      </WorkspaceBootstrapProvider>
+    </FilePreviewProvider>
   );
 }
 
@@ -91,32 +157,179 @@ export default function App() {
               <ScopedUploadProvider>
                 <Routes>
                   <Route path="/login" element={<LoginPage />} />
-                  <Route path="/register" element={<RegisterPage />} />
-                  <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-                  <Route path="/reset-password" element={<ResetPasswordPage />} />
-                  <Route path="/recover-account" element={<RecoverAccountPage />} />
-                  <Route path="/check-email" element={<CheckEmailPage />} />
-                  <Route path="/verify-email" element={<VerifyEmailPage />} />
-                  <Route path="/pending-approval" element={<PendingApprovalPage />} />
+                  <Route
+                    path="/demo"
+                    element={
+                      <Suspense fallback={<ShellFallback />}>
+                        <GuestWorkspacePage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/demo/*"
+                    element={
+                      <Suspense fallback={<ShellFallback />}>
+                        <GuestWorkspacePage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/register"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <RegisterPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/forgot-password"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <ForgotPasswordPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/reset-password"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <ResetPasswordPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/recover-account"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <RecoverAccountPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/check-email"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <CheckEmailPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/verify-email"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <VerifyEmailPage />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="/pending-approval"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <PendingApprovalPage />
+                      </Suspense>
+                    }
+                  />
 
                   <Route element={<ProtectedRoute />}>
-                    <Route element={<AppLayout />}>
-                      <Route index element={<FilesPage />} />
-                      <Route path="/folders/:folderId" element={<FilesPage />} />
-                      <Route path="/recent" element={<RecentPage />} />
-                      <Route path="/starred" element={<StarredPage />} />
-                      <Route path="/shares" element={<SharesPage />} />
-                      <Route path="/activity" element={<ActivityPage />} />
-                      <Route path="/trash" element={<TrashPage />} />
-                      <Route path="/notifications" element={<NotificationsPage />} />
-                      <Route path="/settings/security" element={<SecuritySettingsPage />} />
+                    <Route
+                      element={
+                        <Suspense fallback={<ShellFallback />}>
+                          <AppLayout />
+                        </Suspense>
+                      }
+                    >
+                      <Route
+                        index
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <FilesPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/folders/:folderId"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <FilesPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/recent"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <RecentPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/starred"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <StarredPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/shares"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <SharesPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/activity"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <ActivityPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/trash"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <TrashPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/notifications"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <NotificationsPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/settings/security"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <SecuritySettingsPage />
+                          </Suspense>
+                        }
+                      />
 
-                      <Route element={<AdminRoute />}>
-                        <Route path="/admin" element={<AdminLayout />}>
+                      <Route
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <AdminRoute />
+                          </Suspense>
+                        }
+                      >
+                        <Route
+                          path="/admin"
+                          element={
+                            <Suspense fallback={<RouteFallback />}>
+                              <AdminLayout />
+                            </Suspense>
+                          }
+                        >
                           <Route
                             index
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminOverviewPage />
                               </Suspense>
                             }
@@ -124,7 +337,7 @@ export default function App() {
                           <Route
                             path="users"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminUsersPage />
                               </Suspense>
                             }
@@ -132,7 +345,7 @@ export default function App() {
                           <Route
                             path="storage"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminStoragePage />
                               </Suspense>
                             }
@@ -140,7 +353,7 @@ export default function App() {
                           <Route
                             path="transfers"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminTransfersPage />
                               </Suspense>
                             }
@@ -148,7 +361,7 @@ export default function App() {
                           <Route
                             path="audit"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminAuditPage />
                               </Suspense>
                             }
@@ -156,7 +369,7 @@ export default function App() {
                           <Route
                             path="health"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminHealthPage />
                               </Suspense>
                             }
@@ -164,7 +377,7 @@ export default function App() {
                           <Route
                             path="security"
                             element={
-                              <Suspense fallback={<AdminFallback />}>
+                              <Suspense fallback={<RouteFallback />}>
                                 <AdminSecurityPage />
                               </Suspense>
                             }
@@ -174,7 +387,14 @@ export default function App() {
                     </Route>
                   </Route>
 
-                  <Route path="*" element={<NotFoundPage />} />
+                  <Route
+                    path="*"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <NotFoundPage />
+                      </Suspense>
+                    }
+                  />
                 </Routes>
                 <DocumentTitleManager />
                 <ThemedToaster />

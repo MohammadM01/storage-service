@@ -21,6 +21,17 @@ public interface StorageUrlSigner {
                                      String contentType,
                                      Duration ttl);
 
+    /**
+     * Issues a short-lived SigV4 pre-signed GET URL with {@code Content-Disposition: inline}
+     * strictly for server-validated safe preview MIME types (never HTML/SVG/JS/unknown).
+     */
+    default PresignedRequest presignPreview(String objectKey,
+                                            String filename,
+                                            String contentType,
+                                            Duration ttl) {
+        return presignDownload(objectKey, filename, contentType, ttl);
+    }
+
     PresignedRequest presignUploadPart(String objectKey,
                                        String providerUploadId,
                                        int partNumber,

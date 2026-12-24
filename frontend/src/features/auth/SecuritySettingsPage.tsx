@@ -74,7 +74,7 @@ export function SecuritySettingsPage() {
     QRCode.toCanvas(canvasRef.current, enrollData.otpauthUri, {
       width: 200,
       margin: 2,
-      color: { dark: "#1F161A", light: "#FFFFFF" },
+      color: { dark: "#172B40", light: "#FFFFFF" },
     }).catch(() => {
       toast.error("Failed to render QR code locally. Use the manual setup key below.");
     });

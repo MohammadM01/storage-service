@@ -60,10 +60,12 @@ class AdminUserManagementController {
         }
     }
 
-    record ReasonRequest(
+    record ApproveRequest(
             @Size(max = AdminUserManagementService.MAX_REASON_LENGTH,
                     message = "Reason must not exceed 500 characters.")
-            String reason
+            String reason,
+            @Positive(message = "maxQuotaBytes must be positive.")
+            Long maxQuotaBytes
     ) {
     }
 
@@ -93,13 +95,24 @@ class AdminUserManagementController {
         return ResponseEntity.ok(service.getPendingApprovalCount());
     }
 
+    record ReasonRequest(
+            @Size(max = AdminUserManagementService.MAX_REASON_LENGTH,
+                    message = "Reason must not exceed 500 characters.")
+            String reason
+    ) {
+    }
+
     @PostMapping("/users/{userId}/approve")
     ResponseEntity<UserActionResult> approve(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable("userId") UUID userId,
-            @Valid @RequestBody(required = false) ReasonRequest body) {
+            @Valid @RequestBody(required = false) ApproveRequest body) {
         enforceMutationLimit(actor);
-        return ResponseEntity.ok(service.approveUser(actor.userId(), userId, body != null ? body.reason() : null));
+        return ResponseEntity.ok(service.approveUser(
+                actor.userId(),
+                userId,
+                body != null ? body.reason() : null,
+                body != null ? body.maxQuotaBytes() : null));
     }
 
     @PostMapping("/users/{userId}/reject")

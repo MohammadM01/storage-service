@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CheckCheck, ChevronLeft, ChevronRight } from "lucide-react";
+import { CheckCheck, ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -115,15 +116,14 @@ export function NotificationsPage() {
           </Button>
         </div>
       ) : data.items.length === 0 ? (
-        <div className="rounded-xl border border-border bg-card p-10 text-center space-y-2">
-          <Bell className="mx-auto h-6 w-6 text-muted-foreground" />
-          <p className="text-sm font-medium text-foreground">No notifications to display</p>
-          <p className="text-xs text-muted-foreground">
-            Security alerts, sign-ins, and quota warnings will appear here.
-          </p>
-        </div>
+        <EmptyState
+          variant="notifications"
+          title="You're all caught up"
+          description="Security alerts, account updates, and storage quota notifications appear here."
+          compact
+        />
       ) : (
-        <div className="rounded-xl border border-border bg-card shadow-subtle divide-y divide-border overflow-hidden">
+        <div className="rounded-2xl border border-border bg-card shadow-card divide-y divide-border overflow-hidden">
           {data.items.map((n) => (
             <div
               key={n.notificationId}
@@ -137,7 +137,7 @@ export function NotificationsPage() {
                   <Badge variant={severityVariant(n.severity)} className="text-[10px]">
                     {n.severity}
                   </Badge>
-                  {!n.read && <span className="h-2 w-2 rounded-full bg-primary" aria-label="Unread" />}
+                  {!n.read && <span className="h-2 w-2 rounded-full bg-brand-coral" aria-label="Unread" />}
                 </div>
                 <p className="text-xs text-muted-foreground">{n.message}</p>
                 <p className="font-mono text-[11px] text-muted-foreground tabular-nums">

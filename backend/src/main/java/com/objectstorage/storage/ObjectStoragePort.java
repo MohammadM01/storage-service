@@ -17,6 +17,18 @@ public interface ObjectStoragePort {
 
     StorageResult<ObjectStreamHandle> getObject(String objectKey);
 
+    /**
+     * Reads an inclusive byte range {@code [start, endInclusive]} from object storage.
+     * Callers MUST close the returned handle and validate range bounds against object size first.
+     */
+    default StorageResult<ObjectStreamHandle> getObjectRange(String objectKey, long start, long endInclusive) {
+        return StorageResult.failure(
+                StorageOutcome.UNKNOWN_OUTCOME,
+                null,
+                "RANGE_READ_UNSUPPORTED",
+                "Byte-range read is not implemented by this storage adapter");
+    }
+
     StorageResult<ObjectMetadata> headObject(String objectKey);
 
     StorageResult<PutReceipt> copyObject(String sourceKey, String destinationKey);
