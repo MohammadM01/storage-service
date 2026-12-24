@@ -1,5 +1,7 @@
 package com.objectstorage.maintenance;
 
+import com.objectstorage.file.BulkOperationWorker;
+import com.objectstorage.file.BulkOperationWorker.BulkRunSummary;
 import com.objectstorage.file.ObjectCleanupWorker;
 import com.objectstorage.file.ObjectCleanupWorker.CleanupRunSummary;
 import com.objectstorage.identity.AccountDeletionService;
@@ -32,6 +34,7 @@ public class CloudMaintenanceService {
     private final MultipartVerificationWorker verificationWorker;
     private final MultipartExpiryWorker expiryWorker;
     private final ObjectCleanupWorker cleanupWorker;
+    private final BulkOperationWorker bulkOperationWorker;
     private final EmailVerificationService emailVerificationService;
     private final PasswordResetService passwordResetService;
     private final AccountDeletionService accountDeletionService;
@@ -45,6 +48,7 @@ public class CloudMaintenanceService {
     CloudMaintenanceService(MultipartVerificationWorker verificationWorker,
                             MultipartExpiryWorker expiryWorker,
                             ObjectCleanupWorker cleanupWorker,
+                            BulkOperationWorker bulkOperationWorker,
                             EmailVerificationService emailVerificationService,
                             PasswordResetService passwordResetService,
                             AccountDeletionService accountDeletionService,
@@ -57,6 +61,7 @@ public class CloudMaintenanceService {
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
         this.expiryWorker = Objects.requireNonNull(expiryWorker);
         this.cleanupWorker = Objects.requireNonNull(cleanupWorker);
+        this.bulkOperationWorker = Objects.requireNonNull(bulkOperationWorker);
         this.emailVerificationService = Objects.requireNonNull(emailVerificationService);
         this.passwordResetService = Objects.requireNonNull(passwordResetService);
         this.accountDeletionService = Objects.requireNonNull(accountDeletionService);
@@ -83,7 +88,8 @@ public class CloudMaintenanceService {
             int expiredRateLimitRecordsDeleted,
             int securityEmailsSent,
             int expiredSecurityRecordsDeleted,
-            int accountsPurged
+            int accountsPurged,
+            BulkRunSummary bulkOperations
     ) {
     }
 
@@ -93,6 +99,7 @@ public class CloudMaintenanceService {
         ExpirySweepSummary expiry = expiryWorker.runExpirySweep();
         int trashTransitioned = cleanupWorker.sweepExpiredTrash();
         CleanupRunSummary cleanup = cleanupWorker.runCleanupBatch();
+        BulkRunSummary bulkSummary = bulkOperationWorker.runBatch();
         var purgeSummary = accountDeletionService.sweepAndPurgeDueAccounts();
         int sessionsDeleted = jdbcTemplate.update(
                 "DELETE FROM SPRING_SESSION WHERE EXPIRY_TIME < ?",
@@ -115,6 +122,7 @@ public class CloudMaintenanceService {
                 mfaRecordsDeleted, sessionCleanup.deletedUserSessions(), sessionCleanup.deletedLoginHistory(),
                 rateLimitDeleted, outboxSummary.sent(),
                 secCleanup.deletedEvents() + secCleanup.deletedNotifications() + secCleanup.deletedOutbox(),
-                purgeSummary.accountsPurged());
+                purgeSummary.accountsPurged(),
+                bulkSummary);
     }
 }

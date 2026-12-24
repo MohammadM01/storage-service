@@ -105,6 +105,17 @@ app:
     worker-enabled: ${SECURITY_MONITORING_WORKER_ENABLED:false}
   cleanup:
     enabled: ${CLEANUP_WORKER_ENABLED:false}
+  bulk:
+    worker-enabled: ${BULK_WORKER_ENABLED:false}
+    poll-interval-ms: ${BULK_POLL_INTERVAL_MS:5000}
+    sync-max-items: ${BULK_SYNC_MAX_ITEMS:10}
+    max-items: ${BULK_MAX_ITEMS:100}
+    max-expanded-items: ${BULK_MAX_EXPANDED_ITEMS:5000}
+    batch-size: ${BULK_BATCH_SIZE:20}
+    lease-duration-seconds: ${BULK_LEASE_SECONDS:60}
+    max-attempts: ${BULK_MAX_ATTEMPTS:3}
+    base-backoff-seconds: ${BULK_BASE_BACKOFF_SECONDS:2}
+    max-backoff-seconds: ${BULK_MAX_BACKOFF_SECONDS:120}
   multipart:
     worker-enabled: ${MULTIPART_WORKER_ENABLED:false}
     inline-verification-max-bytes: ${MULTIPART_INLINE_VERIFY_MAX_BYTES:67108864}

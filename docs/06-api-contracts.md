@@ -521,3 +521,17 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `DELETE` | `/api/v1/folders/{folderId}/permanent` | Session *(CSRF)* | Transition subtree to `PENDING_PURGE`, enqueue durable `OBJECT_CLEANUP` jobs (`202 Accepted`). |
 
 - **Upload integration:** `POST /api/v1/files` accepts optional `X-Folder-Id` UUID header; `POST /api/v1/uploads/multipart` accepts optional `folderId` JSON field. Finalization re-checks ancestor folder availability (`409 DESTINATION_FOLDER_UNAVAILABLE`, never silently redirects to root).
+
+### Advanced File & Folder Operations (`FileOperationsController` - `9` + Paginated Tree Endpoint, Phase 13 & 13.1)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/folders/tree` | Session | Paginated lazy-loaded immediate active child folders (`?parentId=...&page=1&size=50`) returning `{ items, page, size, totalItems, totalPages, hasMore }`. |
+| `POST` | `/api/v1/operations/move` | Session *(CSRF)* | Metadata-only move (`200 OK` small sync / `202 Accepted` async large workloads; `Idempotency-Key`, `30/min`). Preserves `object_key`, quota, and share links. |
+| `POST` | `/api/v1/operations/copy` | Session *(CSRF)* | Independent S3 `CopyObject` / recursive folder copy (`200 OK` small file sync / `202 Accepted` recursive or large; `Idempotency-Key`, `30/min`). |
+| `POST` | `/api/v1/operations/delete` | Session *(CSRF)* | Bulk soft-delete with parent+descendant deduplication (`200 OK` / `202 Accepted`; `30/min`). |
+| `POST` | `/api/v1/operations/restore` | Session *(CSRF)* | Bulk restore (`200 OK` / `202 Accepted`; `30/min`). |
+| `GET` | `/api/v1/operations` | Session | List caller's 20 operations (active first for refresh recovery). |
+| `GET` | `/api/v1/operations/{operationId}` | Session | Operation status, `executionMode`, counts (`completed`/`skipped`/`failed`/`cancelled`), and up to 100 item results (`404` foreign/missing). |
+| `POST` | `/api/v1/operations/{operationId}/cancel` | Session *(CSRF)* | Race-safe cancellation of `QUEUED`/`RUNNING` operations (`200 OK`, returns updated `OperationResultDto`). |
+| `POST` | `/api/v1/operations/{operationId}/retry` | Session *(CSRF)* | Reset strictly `FAILED` items of `FAILED`/`PARTIALLY_COMPLETED` op and re-enqueue async (`202 Accepted`, `15/min`). |
+| `POST` | `/api/v1/operations/{operationId}/advance` | Session *(CSRF)* | Bounded authenticated single-batch advancement for cloud scale-to-zero deployments (`200 OK`, `60/min`). |

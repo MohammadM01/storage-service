@@ -407,6 +407,28 @@ public class QuotaService {
     }
 
     /**
+     * Converts a HELD restore reservation (recording destinationVersionId) directly into active
+     * usage for an independent copy that creates a brand-new file rather than replacing a version.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void convertRestoreReservationToActive(UUID userId,
+                                                  UUID reservationId,
+                                                  UUID destinationVersionId) {
+        Objects.requireNonNull(userId, "userId must not be null");
+        Objects.requireNonNull(reservationId, "reservationId must not be null");
+        Objects.requireNonNull(destinationVersionId, "destinationVersionId must not be null");
+        StorageQuotaEntity quota = lockQuota(userId);
+        Instant now = monotonicNow(quota);
+        int updated = reservationRepository.markRestoreConvertedIfHeld(reservationId, userId, destinationVersionId, now);
+        if (updated != 1) {
+            throw new IllegalStateException("Restore quota reservation is no longer HELD");
+        }
+        QuotaReservationEntity reservation = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new IllegalStateException("Restore quota reservation not found"));
+        quota.convertReservationToActive(reservation.getReservedBytes(), now);
+    }
+
+    /**
      * Converts a HELD restore reservation (recording destinationVersionId) while demoting the
      * previous ACTIVE version to historical.
      */

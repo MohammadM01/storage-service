@@ -135,6 +135,8 @@ sequenceDiagram
 | Distributed Rate Limiting | Implemented | Interchangeable `RateLimiter` port backed by PostgreSQL (`V19`, atomic windows + token buckets, DB `clock_timestamp()`, `REQUIRES_NEW` rollback isolation, HMAC-SHA256 privacy-preserving keys, trusted-proxy IP resolution, fail-closed `503`, Micrometer metrics) |
 | Security Alerts & Notification Centre | Implemented | Centralised `security_events` + `user_notifications` + durable `security_email_outbox` (`V20`), deterministic detection rules, header notification bell & preferences, admin Security tab with 7d/30d trends & incident lifecycle (`OPEN`/`INVESTIGATING`/`RESOLVED`/`FALSE_POSITIVE`) |
 | Versioning & Recycle Bin | Implemented | Up to `5` retained immutable versions, `ETag`/`If-Match` (`412`), `7d` soft-delete retention, idempotent async purge (`202`) |
+| Account Deletion & 7d Recovery | Implemented | Password + MFA + `"DELETE"` gate, last-admin guard, `DISABLED` 7-day window, single-use `#token=` recovery preserving role/MFA/files/quota, durable purge engine verifying physical S3 deletion (`V21`) |
+| Nested Folders & File Operations | Implemented | Adjacency-list hierarchy + recursive CTEs (`V22`), cross-table directory advisory locks, metadata-only move, independent S3 `CopyObject` & durable async recursive folder copy (`V23`–`V24`, `202` + `background_jobs` leases/fencing + crash recovery + retry/cancel), paginated destination picker, multi-select, in-memory user-scoped clipboard, keyboard shortcuts, **Ops** progress tab |
 | Quotas & Platform Budget | Implemented | `2 GiB` default per user, pessimistic row locks (`FOR NO KEY UPDATE`), disjoint 5-bucket accounting, global `platform_storage_config` cap |
 | Sharing & Activity Telemetry | Implemented | Hashed one-time share URLs, owner-scoped `My Activity`, admin analytics + append-only `admin_audit_logs` |
 | Local Windows Dev Automation | Implemented | `scripts/dev/*.ps1` reusable PowerShell launchers, reuse guards, RAM/health `status.ps1`, non-destructive `stop-all.ps1` |
@@ -145,11 +147,11 @@ sequenceDiagram
 
 ## Database & Storage Architecture
 
-- **Flyway migrations:** `V1`–`V20` (all immutable and validated).
-- **Schema (`30` tables total):**
-  - `28` application tables: `users`, `recovery_tokens`, `email_verification_tokens`, `password_reset_tokens`, `user_mfa_totp`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_audit_events`, `user_sessions`, `login_history_events`, `rate_limit_windows`, `rate_limit_buckets`, `security_events`, `user_notifications`, `notification_preferences`, `security_email_outbox`, `storage_quotas`, `files`, `file_versions`, `upload_sessions`, `upload_parts`, `quota_reservations`, `share_links`, `background_jobs`, `analytics_metadata`, `activity_events`, `admin_audit_logs`, `platform_storage_config`.
+- **Flyway migrations:** `V1`–`V24` (all immutable and validated).
+- **Schema (`33` tables total):**
+  - `31` application tables: `users`, `recovery_tokens`, `email_verification_tokens`, `password_reset_tokens`, `user_mfa_totp`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_audit_events`, `user_sessions`, `login_history_events`, `rate_limit_windows`, `rate_limit_buckets`, `security_events`, `user_notifications`, `notification_preferences`, `security_email_outbox`, `storage_quotas`, `files`, `file_versions`, `folders`, `bulk_operations`, `bulk_operation_items`, `upload_sessions`, `upload_parts`, `quota_reservations`, `share_links`, `background_jobs`, `analytics_metadata`, `activity_events`, `admin_audit_logs`, `platform_storage_config`.
   - `2` Spring Session JDBC tables: `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES`.
-- **REST API surface:** `77` endpoints across `22` controllers (`76` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`).
+- **REST API surface:** `99` endpoints across `25` controllers (`98` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`).
 - **Storage layout:** Generated immutable keys (`objects/{ownerUserId}/{fileId}/{versionId}`) in a private S3-compatible bucket. Zero anonymous bucket access.
 
 ---
@@ -277,9 +279,9 @@ npm run typecheck; npm run lint; npm run build
 | [hld/03-security-sharing.md](docs/hld/03-security-sharing.md) | Authentication, sessions, CSRF, RBAC, and revocable sharing |
 | [hld/04-file-lifecycle.md](docs/hld/04-file-lifecycle.md) | Versioning, recycle bin, quota accounting, and cleanup gates |
 | [hld/05-reliability-deployment.md](docs/hld/05-reliability-deployment.md) | Reliability, backups, monitoring, and deployment topology |
-| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V22`, `31` tables) |
+| [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V24`, `33` tables) |
 | [05-low-level-design.md](docs/05-low-level-design.md) | Package structure, interfaces, validation & quarantine LLD |
-| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`89` endpoints), errors, idempotency |
+| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`99` endpoints), errors, idempotency |
 | [07-deployment.md](docs/07-deployment.md) | Isolated Docker Compose, Nginx, ClamAV, HTTPS overlay, backup/restore |
 
 ---

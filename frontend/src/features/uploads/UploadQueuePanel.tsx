@@ -26,6 +26,8 @@ import { Progress } from "@/components/ui/progress";
 import { ACCEPT_ATTRIBUTE } from "@/lib/constants";
 import { formatBytes, formatRelativeDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useOperationProgress } from "@/features/files/OperationProgressContext";
+import { isOperationActive, type BulkOperationState, type OperationResult } from "@/features/files/operationsApi";
 import type { ResumableSessionSummary } from "./multipartApi";
 import type { UploadItemStatus } from "./types";
 import { useUploads } from "./UploadContext";
@@ -65,6 +67,41 @@ function statusBadge(status: UploadItemStatus): { label: string; variant: "succe
   }
 }
 
+function opStatusBadge(state: BulkOperationState): {
+  label: string;
+  variant: "success" | "destructive" | "secondary" | "warning" | "outline";
+} {
+  switch (state) {
+    case "QUEUED":
+      return { label: "Queued", variant: "secondary" };
+    case "RUNNING":
+      return { label: "Running", variant: "secondary" };
+    case "CANCELLING":
+      return { label: "Cancelling", variant: "warning" };
+    case "CANCELLED":
+      return { label: "Cancelled", variant: "outline" };
+    case "COMPLETED":
+      return { label: "Completed", variant: "success" };
+    case "PARTIALLY_COMPLETED":
+      return { label: "Partial", variant: "warning" };
+    case "FAILED":
+      return { label: "Failed", variant: "destructive" };
+  }
+}
+
+function opTypeLabel(op: OperationResult): string {
+  switch (op.operationType) {
+    case "MOVE":
+      return "Move";
+    case "COPY":
+      return "Copy";
+    case "DELETE":
+      return "Delete";
+    case "RESTORE":
+      return "Restore";
+  }
+}
+
 export function UploadQueuePanel() {
   const {
     items,
@@ -80,19 +117,35 @@ export function UploadQueuePanel() {
     removeItem,
     clearCompleted,
   } = useUploads();
+  const {
+    operations,
+    activeCount: activeOpCount,
+    drawerRequested: opsDrawerRequested,
+    clearDrawerRequest: clearOpsDrawerRequest,
+    cancel: cancelBulkOp,
+    retry: retryBulkOp,
+    dismiss: dismissBulkOp,
+  } = useOperationProgress();
 
   const [minimized, setMinimized] = useState(false);
-  const [tab, setTab] = useState<"active" | "resumable">("active");
+  const [tab, setTab] = useState<"active" | "resumable" | "operations">("active");
   const [cancelConfirmId, setCancelConfirmId] = useState<string | null>(null);
   const [cancelingRemote, setCancelingRemote] = useState(false);
 
   const reselectInputRef = useRef<HTMLInputElement>(null);
   const reselectTargetRef = useRef<ResumableSessionSummary | null>(null);
 
-  // Stay accessible whenever there are active queue items OR backend resumable sessions.
-  const hasAny = items.length > 0 || resumableSessions.length > 0;
+  // Stay accessible whenever there are active queue items, resumable sessions, or bulk ops.
+  const hasAny = items.length > 0 || resumableSessions.length > 0 || operations.length > 0;
   if (!hasAny) return null;
 
+  // Derived visibility & active tab (zero setState during render or effects).
+  const isDrawerVisible = drawerOpen || opsDrawerRequested;
+  const activeTab: "active" | "resumable" | "operations" = opsDrawerRequested ? "operations" : tab;
+  const selectTab = (next: "active" | "resumable" | "operations") => {
+    setTab(next);
+    if (opsDrawerRequested) clearOpsDrawerRequest();
+  };
   const activeCount = items.filter((it) =>
     ["queued", "hashing", "uploading", "reconnecting", "confirming", "verifying", "scanning"].includes(it.status)
   ).length;
@@ -130,8 +183,8 @@ export function UploadQueuePanel() {
     }
   };
 
-  if (!drawerOpen) {
-    if (activeCount === 0 && attentionCount === 0 && resumableSessions.length === 0) {
+  if (!isDrawerVisible) {
+    if (activeCount === 0 && attentionCount === 0 && resumableSessions.length === 0 && activeOpCount === 0 && operations.length === 0) {
       return null;
     }
     return (
@@ -140,21 +193,31 @@ export function UploadQueuePanel() {
           type="button"
           onClick={() => {
             setDrawerOpen(true);
-            setTab(items.length === 0 && resumableSessions.length > 0 ? "resumable" : "active");
+            selectTab(
+              activeOpCount > 0 || (items.length === 0 && resumableSessions.length === 0)
+                ? "operations"
+                : items.length === 0 && resumableSessions.length > 0
+                  ? "resumable"
+                  : "active"
+            );
           }}
           className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-xs font-medium text-foreground shadow-lg hover:border-primary/50 cursor-pointer"
         >
-          {activeCount > 0 ? (
+          {activeCount > 0 || activeOpCount > 0 ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           ) : (
             <Upload className="h-3.5 w-3.5 text-primary" />
           )}
           <span>
-            {activeCount > 0
-              ? `${activeCount} uploading`
-              : attentionCount > 0
-                ? `${attentionCount} need attention`
-                : `${resumableSessions.length} resumable`}
+            {activeOpCount > 0
+              ? `${activeOpCount} operation${activeOpCount === 1 ? "" : "s"} running`
+              : activeCount > 0
+                ? `${activeCount} uploading`
+                : attentionCount > 0
+                  ? `${attentionCount} need attention`
+                  : resumableSessions.length > 0
+                    ? `${resumableSessions.length} resumable`
+                    : `${operations.length} operation${operations.length === 1 ? "" : "s"}`}
           </span>
         </button>
         <input
@@ -178,27 +241,37 @@ export function UploadQueuePanel() {
           <div className="flex items-center gap-1 rounded-lg bg-background/70 p-0.5">
             <button
               type="button"
-              onClick={() => setTab("active")}
+              onClick={() => selectTab("active")}
               className={cn(
                 "rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                tab === "active" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                activeTab === "active" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
               )}
             >
               Active ({items.length})
             </button>
             <button
               type="button"
-              onClick={() => setTab("resumable")}
+              onClick={() => selectTab("resumable")}
               className={cn(
                 "rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                tab === "resumable" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                activeTab === "resumable" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
               )}
             >
               Resumable ({resumableSessions.length})
             </button>
+            <button
+              type="button"
+              onClick={() => selectTab("operations")}
+              className={cn(
+                "rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                activeTab === "operations" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Ops ({activeOpCount > 0 ? `${activeOpCount} active` : operations.length})
+            </button>
           </div>
           <div className="flex items-center gap-1">
-            {tab === "active" && completedCount > 0 && !minimized && (
+            {activeTab === "active" && completedCount > 0 && !minimized && (
               <button
                 type="button"
                 onClick={clearCompleted}
@@ -222,7 +295,10 @@ export function UploadQueuePanel() {
               variant="ghost"
               size="icon-sm"
               className="h-6 w-6"
-              onClick={() => setDrawerOpen(false)}
+              onClick={() => {
+                setDrawerOpen(false);
+                if (opsDrawerRequested) clearOpsDrawerRequest();
+              }}
               aria-label="Hide upload manager"
             >
               <X className="h-3.5 w-3.5" />
@@ -230,7 +306,7 @@ export function UploadQueuePanel() {
           </div>
         </div>
 
-        {!minimized && tab === "active" && (
+        {!minimized && activeTab === "active" && (
           <ul className="max-h-80 divide-y divide-border overflow-y-auto">
             {items.length === 0 ? (
               <li className="px-4 py-6 text-center text-xs text-muted-foreground">
@@ -394,7 +470,7 @@ export function UploadQueuePanel() {
           </ul>
         )}
 
-        {!minimized && tab === "resumable" && (
+        {!minimized && activeTab === "resumable" && (
           <ul className="max-h-80 divide-y divide-border overflow-y-auto">
             {resumableSessions.length === 0 ? (
               <li className="px-4 py-6 text-center text-xs text-muted-foreground">
@@ -451,6 +527,108 @@ export function UploadQueuePanel() {
                         Cancel
                       </Button>
                     </div>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        )}
+        {!minimized && activeTab === "operations" && (
+          <ul className="max-h-80 divide-y divide-border overflow-y-auto" aria-label="Bulk operations progress">
+            {operations.length === 0 ? (
+              <li className="px-4 py-6 text-center text-xs text-muted-foreground">
+                No recent file operations.
+              </li>
+            ) : (
+              operations.map((op) => {
+                const badge = opStatusBadge(op.operationState);
+                const active = isOperationActive(op);
+                const done = op.completedItems + op.skippedItems + op.failedItems + op.cancelledItems;
+                const pct = op.totalItems > 0 ? Math.min(100, Math.round((done / op.totalItems) * 100)) : 0;
+                const canCancel = op.operationState === "QUEUED" || op.operationState === "RUNNING";
+                const canRetry =
+                  (op.operationState === "FAILED" || op.operationState === "PARTIALLY_COMPLETED") &&
+                  op.failedItems > 0;
+                return (
+                  <li key={op.operationId} className="px-4 py-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-xs font-medium text-foreground">
+                            {opTypeLabel(op)} ({op.totalItems} item{op.totalItems === 1 ? "" : "s"})
+                          </p>
+                          <Badge variant={badge.variant} className="text-[10px] py-0 shrink-0">
+                            {badge.label}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] font-mono text-muted-foreground tabular-nums">
+                          {op.completedItems}/{op.totalItems} completed
+                          {op.totalItems > 0 ? ` · ${pct}%` : ""}
+                          {op.skippedItems > 0 ? ` · ${op.skippedItems} skipped` : ""}
+                          {op.failedItems > 0 ? ` · ${op.failedItems} failed` : ""}
+                          {op.cancelledItems > 0 ? ` · ${op.cancelledItems} cancelled` : ""}
+                        </p>
+                        {op.errorSummary && (
+                          <p className="text-[11px] text-destructive">{op.errorSummary}</p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {active && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
+                        {canRetry && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6.5 px-2 text-[11px] gap-1"
+                            onClick={() => void retryBulkOp(op.operationId)}
+                            aria-label={`Retry failed items for operation ${op.operationId}`}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Retry
+                          </Button>
+                        )}
+                        {canCancel ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6.5 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => void cancelBulkOp(op.operationId)}
+                            aria-label={`Cancel ${opTypeLabel(op)} operation`}
+                          >
+                            Cancel
+                          </Button>
+                        ) : (
+                          !active && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6"
+                              onClick={() => dismissBulkOp(op.operationId)}
+                              aria-label="Dismiss operation"
+                              title="Dismiss"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                    {op.totalItems > 0 && (
+                      <Progress
+                        value={pct}
+                        className="h-1.5"
+                        indicatorClassName={
+                          op.operationState === "FAILED"
+                            ? "bg-destructive"
+                            : op.operationState === "CANCELLING" || op.operationState === "PARTIALLY_COMPLETED"
+                              ? "bg-amber-500"
+                              : "bg-primary"
+                        }
+                        label={`${opTypeLabel(op)} operation progress`}
+                      />
+                    )}
                   </li>
                 );
               })

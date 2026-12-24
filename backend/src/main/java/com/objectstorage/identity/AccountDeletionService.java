@@ -255,6 +255,7 @@ public class AccountDeletionService {
                     "UPDATE share_links SET revoked_at = ? WHERE owner_user_id = ? AND revoked_at IS NULL",
                     ts, userId);
             int uploadsCancelled = cancelActiveUploads(userId, ts, "ACCOUNT_DELETION_REQUESTED");
+            cancelActiveBulkOperations(userId, ts, "ACCOUNT_DELETION_REQUESTED");
 
             return new DeletionScheduledResult(true, now, purgeAfter, sessionsRevoked, sharesRevoked, uploadsCancelled);
         }));
@@ -805,7 +806,8 @@ public class AccountDeletionService {
             jdbcTemplate.update("DELETE FROM user_notifications WHERE user_id = ?", uid);
             jdbcTemplate.update("DELETE FROM security_email_outbox WHERE user_id = ?", uid);
 
-            // Detach folder FKs on terminal purged files/uploads and delete folder metadata.
+            // Detach folder FKs on terminal purged files/uploads, remove bulk op logs, and delete folder metadata.
+            jdbcTemplate.update("DELETE FROM bulk_operations WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE upload_sessions SET destination_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE files SET folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE folders SET parent_folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);
@@ -857,6 +859,41 @@ public class AccountDeletionService {
                     "Permanent purge deferred pending cleanup completion (" + safe + ").",
                     null, false, null, null, null,
                     false, false, null, null);
+        }
+    }
+
+    private void cancelActiveBulkOperations(UUID userId, Timestamp ts, String reason) {
+        List<UUID> opIds = jdbcTemplate.query("""
+                SELECT operation_id FROM bulk_operations
+                WHERE owner_user_id = ? AND operation_state IN ('QUEUED', 'RUNNING')
+                """, (rs, i) -> rs.getObject(1, UUID.class), userId);
+        for (UUID opId : opIds) {
+            jdbcTemplate.update("""
+                    UPDATE bulk_operation_items
+                    SET item_state = 'CANCELLED', lease_expires_at = NULL,
+                        error_code = ?, error_message = 'Account deletion requested.', updated_at = ?
+                    WHERE operation_id = ? AND item_state = 'PENDING'
+                    """, reason, ts, opId);
+            Integer claimed = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bulk_operation_items WHERE operation_id = ? AND item_state = 'CLAIMED'",
+                    Integer.class, opId);
+            String nextState = (claimed != null && claimed > 0) ? "CANCELLING" : "CANCELLED";
+            jdbcTemplate.update("""
+                    UPDATE bulk_operations
+                    SET operation_state = ?,
+                        error_summary = 'Stopped due to account deletion request.',
+                        updated_at = ?,
+                        completed_at = CASE WHEN ? = 'CANCELLED' THEN COALESCE(completed_at, ?) ELSE completed_at END
+                    WHERE operation_id = ? AND operation_state IN ('QUEUED', 'RUNNING')
+                    """, nextState, ts, nextState, ts, opId);
+            if ("CANCELLED".equals(nextState)) {
+                jdbcTemplate.update("""
+                        UPDATE background_jobs
+                        SET job_state = 'SUCCEEDED', lease_expires_at = NULL, updated_at = ?
+                        WHERE job_type = 'BULK_OPERATION' AND target_type = 'BULK_OPERATION'
+                          AND target_id = ? AND job_state = 'PENDING'
+                        """, ts, opId);
+            }
         }
     }
 

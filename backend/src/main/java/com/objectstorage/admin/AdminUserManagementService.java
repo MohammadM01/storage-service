@@ -263,8 +263,9 @@ public class AdminUserManagementService {
                 WHERE owner_user_id = ? AND revoked_at IS NULL
                 """, ts, targetUserId);
 
-        // 3. Cancel active upload sessions, fence off background finalization, and schedule cleanup.
+        // 3. Cancel active upload sessions & bulk operations, fence off background finalization, and schedule cleanup.
         int uploadsCancelled = cancelActiveUploadsForSuspendedUser(targetUserId, ts);
+        cancelActiveBulkOperationsForSuspendedUser(targetUserId, ts);
 
         insertAudit(actorUserId, targetUserId, "SUSPEND",
                 target.approvalStatus(), "SUSPENDED", null, null, reason, now);
@@ -512,6 +513,41 @@ public class AdminUserManagementService {
         return jdbcTemplate.update(
                 "DELETE FROM SPRING_SESSION WHERE PRINCIPAL_NAME = ?",
                 email);
+    }
+
+    private void cancelActiveBulkOperationsForSuspendedUser(UUID userId, Timestamp ts) {
+        List<UUID> opIds = jdbcTemplate.query("""
+                SELECT operation_id FROM bulk_operations
+                WHERE owner_user_id = ? AND operation_state IN ('QUEUED', 'RUNNING')
+                """, (rs, i) -> rs.getObject(1, UUID.class), userId);
+        for (UUID opId : opIds) {
+            jdbcTemplate.update("""
+                    UPDATE bulk_operation_items
+                    SET item_state = 'CANCELLED', lease_expires_at = NULL,
+                        error_code = 'ACCOUNT_SUSPENDED', error_message = 'Account suspended.', updated_at = ?
+                    WHERE operation_id = ? AND item_state = 'PENDING'
+                    """, ts, opId);
+            Integer claimed = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM bulk_operation_items WHERE operation_id = ? AND item_state = 'CLAIMED'",
+                    Integer.class, opId);
+            String nextState = (claimed != null && claimed > 0) ? "CANCELLING" : "CANCELLED";
+            jdbcTemplate.update("""
+                    UPDATE bulk_operations
+                    SET operation_state = ?,
+                        error_summary = 'Stopped because account was suspended.',
+                        updated_at = ?,
+                        completed_at = CASE WHEN ? = 'CANCELLED' THEN COALESCE(completed_at, ?) ELSE completed_at END
+                    WHERE operation_id = ? AND operation_state IN ('QUEUED', 'RUNNING')
+                    """, nextState, ts, nextState, ts, opId);
+            if ("CANCELLED".equals(nextState)) {
+                jdbcTemplate.update("""
+                        UPDATE background_jobs
+                        SET job_state = 'SUCCEEDED', lease_expires_at = NULL, updated_at = ?
+                        WHERE job_type = 'BULK_OPERATION' AND target_type = 'BULK_OPERATION'
+                          AND target_id = ? AND job_state = 'PENDING'
+                        """, ts, opId);
+            }
+        }
     }
 
     private int cancelActiveUploadsForSuspendedUser(UUID userId, Timestamp ts) {

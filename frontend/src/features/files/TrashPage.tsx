@@ -40,6 +40,8 @@ import {
   restoreFolder,
   type FolderTrashItem,
 } from "./foldersApi";
+import { bulkRestore, isOperationActive, type OperationTarget } from "./operationsApi";
+import { useOperationProgress } from "./OperationProgressContext";
 import type { TrashItem } from "./types";
 
 const PAGE_SIZE = 20;
@@ -56,10 +58,24 @@ function formatRemaining(seconds: number, expired: boolean): string {
 
 export function TrashPage() {
   const queryClient = useQueryClient();
+  const { trackOperation } = useOperationProgress();
   const [page, setPage] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmItem, setConfirmItem] = useState<TrashItem | null>(null);
   const [confirmFolder, setConfirmFolder] = useState<FolderTrashItem | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [bulkRestoring, setBulkRestoring] = useState(false);
+
+  const selectionKey = (entryType: "FILE" | "FOLDER", id: string) => `${entryType}:${id}`;
+  const toggleSelected = (entryType: "FILE" | "FOLDER", id: string) => {
+    const key = selectionKey(entryType, id);
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [...TRASH_QUERY_KEY, { page, size: PAGE_SIZE }],
@@ -154,20 +170,85 @@ export function TrashPage() {
   };
 
   const items = data?.items ?? [];
+  const trashedFolders = trashedFoldersQuery.data ?? [];
   const totalItems = data?.totalItems ?? 0;
   const totalPages = data?.totalPages ?? 0;
 
+  const eligibleFiles = items.filter((i) => !i.expired);
+  const eligibleFolders = trashedFolders.filter((f) => !f.expired);
+  const activeSelectedTargets: OperationTarget[] = [
+    ...eligibleFolders
+      .filter((f) => selectedKeys.has(selectionKey("FOLDER", f.folderId)))
+      .map((f) => ({ entryType: "FOLDER" as const, id: f.folderId })),
+    ...eligibleFiles
+      .filter((i) => selectedKeys.has(selectionKey("FILE", i.fileId)))
+      .map((i) => ({ entryType: "FILE" as const, id: i.fileId })),
+  ];
+
+  const handleBulkRestore = async () => {
+    if (activeSelectedTargets.length === 0) return;
+    setBulkRestoring(true);
+    try {
+      const res = await bulkRestore(activeSelectedTargets);
+      trackOperation(res, isOperationActive(res));
+      if (isOperationActive(res)) {
+        toast.info(`Restore started in background (${res.totalItems} items)`);
+      } else if (res.failedItems === 0) {
+        toast.success(`Restored ${res.completedItems} item${res.completedItems === 1 ? "" : "s"}`);
+      } else {
+        toast.warning(
+          `Restored ${res.completedItems} item${res.completedItems === 1 ? "" : "s"}; ${res.failedItems} could not be restored`
+        );
+      }
+      setSelectedKeys(new Set());
+      await refreshAll();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setBulkRestoring(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-[28px] font-semibold tracking-[-0.03em] leading-tight text-foreground">
-          Recycle Bin
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {isLoading
-            ? "Loading deleted files…"
-            : `${totalItems.toLocaleString()} item${totalItems === 1 ? "" : "s"} in retention`}
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-[28px] font-semibold tracking-[-0.03em] leading-tight text-foreground">
+            Recycle Bin
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {isLoading
+              ? "Loading deleted files…"
+              : `${totalItems.toLocaleString()} item${totalItems === 1 ? "" : "s"} in retention`}
+          </p>
+        </div>
+        {activeSelectedTargets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5">
+            <span className="text-xs font-medium text-foreground tabular-nums">
+              {activeSelectedTargets.length} selected
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 gap-1 px-2.5 text-xs"
+              disabled={bulkRestoring}
+              onClick={() => void handleBulkRestore()}
+            >
+              {bulkRestoring ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+              Restore selected
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              disabled={bulkRestoring}
+              onClick={() => setSelectedKeys(new Set())}
+            >
+              Clear
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground leading-relaxed">
@@ -197,19 +278,55 @@ export function TrashPage() {
         </div>
       )}
 
-      {trashedFoldersQuery.data && trashedFoldersQuery.data.length > 0 && (
+      {trashedFolders.length > 0 && (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="border-b border-border bg-secondary/40 px-4 py-2 text-xs font-medium text-muted-foreground">
-            Deleted Folders
+          <div className="flex items-center justify-between border-b border-border bg-secondary/40 px-4 py-2 text-xs font-medium text-muted-foreground">
+            <span>Deleted Folders</span>
+            {eligibleFolders.length > 0 && (
+              <button
+                type="button"
+                className="text-xs text-primary hover:underline cursor-pointer"
+                onClick={() => {
+                  const allSelected = eligibleFolders.every((f) =>
+                    selectedKeys.has(selectionKey("FOLDER", f.folderId))
+                  );
+                  setSelectedKeys((prev) => {
+                    const next = new Set(prev);
+                    for (const f of eligibleFolders) {
+                      const k = selectionKey("FOLDER", f.folderId);
+                      if (allSelected) next.delete(k);
+                      else next.add(k);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                {eligibleFolders.every((f) => selectedKeys.has(selectionKey("FOLDER", f.folderId)))
+                  ? "Deselect folders"
+                  : "Select all folders"}
+              </button>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <tbody className="divide-y divide-border">
-                {trashedFoldersQuery.data.map((folder) => {
+                {trashedFolders.map((folder) => {
                   const isBusy = busyId === folder.folderId;
+                  const fKey = selectionKey("FOLDER", folder.folderId);
+                  const checked = selectedKeys.has(fKey);
                   return (
                     <tr key={folder.folderId} className="hover:bg-secondary/40 transition-colors">
-                      <td className="px-4 py-3 max-w-0">
+                      <td className="w-10 pl-4 pr-1 py-3">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={folder.expired || bulkRestoring}
+                          onChange={() => toggleSelected("FOLDER", folder.folderId)}
+                          aria-label={`Select folder ${folder.displayName}`}
+                          className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-3 max-w-0">
                         <div className="flex items-center gap-3 min-w-0">
                           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                             <Folder className="h-4 w-4" strokeWidth={1.75} />
@@ -279,7 +396,33 @@ export function TrashPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-xs font-medium text-muted-foreground">
-                  <th className="px-4 py-2.5">Name</th>
+                  <th className="w-10 pl-4 pr-1 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all displayed deleted files"
+                      disabled={eligibleFiles.length === 0 || bulkRestoring}
+                      checked={
+                        eligibleFiles.length > 0 &&
+                        eligibleFiles.every((i) => selectedKeys.has(selectionKey("FILE", i.fileId)))
+                      }
+                      onChange={() => {
+                        const allSelected = eligibleFiles.every((i) =>
+                          selectedKeys.has(selectionKey("FILE", i.fileId))
+                        );
+                        setSelectedKeys((prev) => {
+                          const next = new Set(prev);
+                          for (const i of eligibleFiles) {
+                            const k = selectionKey("FILE", i.fileId);
+                            if (allSelected) next.delete(k);
+                            else next.add(k);
+                          }
+                          return next;
+                        });
+                      }}
+                      className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                    />
+                  </th>
+                  <th className="px-3 py-2.5">Name</th>
                   <th className="hidden sm:table-cell px-4 py-2.5 w-28">Size</th>
                   <th className="hidden md:table-cell px-4 py-2.5 w-44">Deleted</th>
                   <th className="px-4 py-2.5 w-32">Retention</th>
@@ -289,9 +432,20 @@ export function TrashPage() {
               <tbody className="divide-y divide-border">
                 {items.map((item) => {
                   const isBusy = busyId === item.fileId;
+                  const iKey = selectionKey("FILE", item.fileId);
                   return (
                     <tr key={item.fileId} className="hover:bg-secondary/40 transition-colors">
-                      <td className="px-4 py-3 max-w-0">
+                      <td className="w-10 pl-4 pr-1 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedKeys.has(iKey)}
+                          disabled={item.expired || bulkRestoring}
+                          onChange={() => toggleSelected("FILE", item.fileId)}
+                          aria-label={`Select ${item.displayName}`}
+                          className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-3 max-w-0">
                         <div className="flex items-center gap-3 min-w-0">
                           <FileTypeIcon filename={item.displayName} contentType={item.contentType} />
                           <span className="truncate text-[14px] font-medium text-foreground" title={item.displayName}>

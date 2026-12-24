@@ -21,7 +21,9 @@ import { RegisterPage } from "@/features/auth/RegisterPage";
 import { ResetPasswordPage } from "@/features/auth/ResetPasswordPage";
 import { SecuritySettingsPage } from "@/features/auth/SecuritySettingsPage";
 import { VerifyEmailPage } from "@/features/auth/VerifyEmailPage";
+import { FileClipboardProvider } from "@/features/files/FileClipboardContext";
 import { FilesPage } from "@/features/files/FilesPage";
+import { OperationProgressProvider } from "@/features/files/OperationProgressContext";
 import { TrashPage } from "@/features/files/TrashPage";
 import { NotificationsPage } from "@/features/notifications/NotificationsPage";
 import { SharesPage } from "@/features/shares/SharesPage";
@@ -67,7 +69,14 @@ function ThemedToaster() {
 
 function ScopedUploadProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  return <UploadProvider key={user?.userId ?? "anon"}>{children}</UploadProvider>;
+  const scopeKey = user?.userId ?? "anon";
+  return (
+    <UploadProvider key={`uploads-${scopeKey}`}>
+      <FileClipboardProvider key={`clipboard-${scopeKey}`}>
+        <OperationProgressProvider key={`ops-${scopeKey}`}>{children}</OperationProgressProvider>
+      </FileClipboardProvider>
+    </UploadProvider>
+  );
 }
 
 export default function App() {

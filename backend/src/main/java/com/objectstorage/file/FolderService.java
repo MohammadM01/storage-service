@@ -182,6 +182,71 @@ public class FolderService {
         return getFolderDetails(ownerUserId, folderId);
     }
 
+    public record FolderTreePageDto(
+            List<FolderDto> items,
+            int page,
+            int size,
+            long totalItems,
+            int totalPages,
+            boolean hasMore
+    ) {
+    }
+
+    @Transactional(readOnly = true)
+    public FolderTreePageDto listChildFoldersPage(UUID ownerUserId, UUID parentFolderId, int page, int size) {
+        if (page < 1) throw invalidParam("Page number must be at least 1.");
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw invalidParam("Page size must be between 1 and " + MAX_PAGE_SIZE + ".");
+        }
+        if (parentFolderId != null && !hierarchyService.isFolderChainActive(ownerUserId, parentFolderId)) {
+            throw FolderHierarchyService.folderNotFound();
+        }
+        String countSql = parentFolderId == null
+                ? "SELECT COUNT(*) FROM folders WHERE owner_user_id = ? AND parent_folder_id IS NULL AND folder_state = 'ACTIVE'"
+                : "SELECT COUNT(*) FROM folders WHERE owner_user_id = ? AND parent_folder_id = ? AND folder_state = 'ACTIVE'";
+        Object[] countArgs = parentFolderId == null ? new Object[]{ownerUserId} : new Object[]{ownerUserId, parentFolderId};
+        long totalItems = queryCount(countSql, countArgs);
+        int totalPages = totalItems == 0L ? 0 : (int) ((totalItems + size - 1L) / size);
+        long offset = (long) (page - 1) * size;
+        if (totalItems == 0L || offset >= totalItems) {
+            return new FolderTreePageDto(List.of(), page, size, totalItems, totalPages, false);
+        }
+
+        String sql = parentFolderId == null
+                ? """
+                  SELECT folder_id, parent_folder_id, display_name, lock_version, created_at, updated_at
+                  FROM folders
+                  WHERE owner_user_id = ? AND parent_folder_id IS NULL AND folder_state = 'ACTIVE'
+                  ORDER BY normalized_name ASC, folder_id ASC
+                  LIMIT ? OFFSET ?
+                  """
+                : """
+                  SELECT folder_id, parent_folder_id, display_name, lock_version, created_at, updated_at
+                  FROM folders
+                  WHERE owner_user_id = ? AND parent_folder_id = ? AND folder_state = 'ACTIVE'
+                  ORDER BY normalized_name ASC, folder_id ASC
+                  LIMIT ? OFFSET ?
+                  """;
+        Object[] args = parentFolderId == null
+                ? new Object[]{ownerUserId, size, offset}
+                : new Object[]{ownerUserId, parentFolderId, size, offset};
+        List<FolderDto> items = jdbcTemplate.query(sql, (rs, i) -> new FolderDto(
+                rs.getObject("folder_id", UUID.class),
+                rs.getObject("parent_folder_id", UUID.class),
+                rs.getString("display_name"),
+                rs.getLong("lock_version"),
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getTimestamp("updated_at").toInstant(),
+                List.of()), args);
+        boolean hasMore = offset + items.size() < totalItems;
+        return new FolderTreePageDto(items, page, size, totalItems, totalPages, hasMore);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FolderDto> listChildFolders(UUID ownerUserId, UUID parentFolderId) {
+        return listChildFoldersPage(ownerUserId, parentFolderId, 1, MAX_PAGE_SIZE).items();
+    }
+
     @Transactional(readOnly = true)
     public FolderDto getFolderDetails(UUID ownerUserId, UUID folderId) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
@@ -482,7 +547,7 @@ public class FolderService {
                 // Revoke active shares for all versions of this file.
                 jdbcTemplate.update("""
                         UPDATE share_links sl
-                        SET revoked_at = ?
+                        SET revoked_at = GREATEST(sl.created_at, ?)
                         FROM file_versions fv
                         WHERE sl.file_version_id = fv.version_id
                           AND sl.owner_user_id = ?
@@ -651,7 +716,7 @@ public class FolderService {
                 String state = (String) f.get("file_state");
 
                 jdbcTemplate.update("""
-                        UPDATE share_links sl SET revoked_at = ?
+                        UPDATE share_links sl SET revoked_at = GREATEST(sl.created_at, ?)
                         FROM file_versions fv
                         WHERE sl.file_version_id = fv.version_id AND sl.owner_user_id = ?
                           AND fv.file_id = ? AND sl.revoked_at IS NULL

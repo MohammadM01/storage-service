@@ -893,7 +893,7 @@ public class FileLifecycleService {
     private void revokeShareLinksForFile(UUID ownerUserId, UUID fileId, Instant now) {
         jdbcTemplate.update("""
                 UPDATE share_links
-                SET revoked_at = ?
+                SET revoked_at = GREATEST(created_at, ?)
                 WHERE file_version_id IN (
                     SELECT version_id FROM file_versions WHERE file_id = ? AND owner_user_id = ?
                 )
@@ -1214,7 +1214,7 @@ public class FileLifecycleService {
     private void revokeShareLinksForVersion(UUID ownerUserId, UUID versionId, Instant now) {
         jdbcTemplate.update("""
                 UPDATE share_links
-                SET revoked_at = ?
+                SET revoked_at = GREATEST(created_at, ?)
                 WHERE file_version_id = ?
                   AND owner_user_id = ?
                   AND revoked_at IS NULL

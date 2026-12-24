@@ -4,8 +4,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Download,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   History,
@@ -13,8 +16,10 @@ import {
   LayoutGrid,
   Link2,
   List,
+  Loader2,
   MoreHorizontal,
   Pencil,
+  Scissors,
   Search,
   Trash2,
   UploadCloud,
@@ -30,6 +35,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ACTIVITY_QUERY_KEY } from "@/features/activity/api";
@@ -63,8 +76,21 @@ import {
   RenameFolderDialog,
 } from "./FolderDialogs";
 import { DeleteFileDialog } from "./DeleteFileDialog";
+import { useFileClipboard, type ClipboardItem } from "./FileClipboardContext";
 import { FileDetailsDrawer } from "./FileDetailsDrawer";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { MoveCopyDialog } from "./MoveCopyDialog";
+import { useOperationProgress } from "./OperationProgressContext";
+import {
+  bulkSoftDelete,
+  copyItems,
+  generateIdempotencyKey,
+  isOperationActive,
+  moveItems,
+  type ConflictPolicy,
+  type OperationResult,
+  type OperationTarget,
+} from "./operationsApi";
 import { RenameFileDialog } from "./RenameFileDialog";
 import { VersionHistoryDrawer } from "./VersionHistoryDrawer";
 import type { FileListItem } from "./types";
@@ -84,8 +110,11 @@ export function FilesPage() {
   const queryClient = useQueryClient();
   const { enqueueFiles, enqueueNewVersion } = useUploads();
   const outletCtx = useOutletContext<AppOutletContext | null>();
+  const { clipboard, setCut, setCopy, clearClipboard, isCut } = useFileClipboard();
+  const { trackOperation } = useOperationProgress();
   const newVersionInputRef = useRef<HTMLInputElement>(null);
   const newVersionTargetRef = useRef<FileListItem | null>(null);
+  const lastClickedKeyRef = useRef<string | null>(null);
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -129,6 +158,34 @@ export function FilesPage() {
   const [deleteTarget, setDeleteTarget] = useState<{ file: FileListItem; etag?: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Phase 13 multi-selection (scoped to currentFolderId; reset automatically on navigation).
+  const [selectionState, setSelectionState] = useState<{ folderId: string | null; keys: Set<string> }>({
+    folderId: currentFolderId,
+    keys: new Set(),
+  });
+  const selectedKeys =
+    selectionState.folderId === currentFolderId ? selectionState.keys : new Set<string>();
+  const setSelectedKeys = (next: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+    setSelectionState((prev) => {
+      const current = prev.folderId === currentFolderId ? prev.keys : new Set<string>();
+      const resolved = typeof next === "function" ? next(current) : next;
+      return { folderId: currentFolderId, keys: resolved };
+    });
+  };
+  const clearSelection = () => {
+    lastClickedKeyRef.current = null;
+    setSelectedKeys(new Set());
+  };
+
+  const [moveCopyState, setMoveCopyState] = useState<{
+    mode: "move" | "copy";
+    items: OperationTarget[];
+    label: string;
+  } | null>(null);
+  const [opBusy, setOpBusy] = useState(false);
+  const [bulkDeleteItems, setBulkDeleteItems] = useState<ClipboardItem[] | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
@@ -151,6 +208,138 @@ export function FilesPage() {
       queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
     ]);
+  };
+
+  const entryKey = (entryType: "FILE" | "FOLDER", id: string) => `${entryType}:${id}`;
+
+  const summarizeOperationResult = (verb: string, res: OperationResult) => {
+    trackOperation(res, isOperationActive(res));
+    if (isOperationActive(res)) {
+      toast.info(`${verb} started in background (${res.totalItems} item${res.totalItems === 1 ? "" : "s"})`);
+      return;
+    }
+    const parts: string[] = [];
+    if (res.completedItems > 0) parts.push(`${res.completedItems} completed`);
+    if (res.skippedItems > 0) parts.push(`${res.skippedItems} skipped`);
+    if (res.failedItems > 0) parts.push(`${res.failedItems} failed`);
+    const detail = parts.length > 0 ? parts.join(", ") : "no changes";
+    if (res.failedItems > 0) {
+      toast.warning(`${verb}: ${detail}`);
+    } else if (res.skippedItems > 0 && res.completedItems === 0) {
+      toast.info(`${verb}: ${detail}`);
+    } else {
+      toast.success(`${verb}: ${detail}`);
+    }
+  };
+
+  const handleConfirmMoveCopy = async (
+    destinationFolderId: string | null,
+    conflictPolicy: ConflictPolicy
+  ) => {
+    if (!moveCopyState) return;
+    setOpBusy(true);
+    try {
+      const payload = {
+        items: moveCopyState.items,
+        destinationFolderId,
+        conflictPolicy,
+        idempotencyKey: generateIdempotencyKey(),
+      };
+      const res = moveCopyState.mode === "move" ? await moveItems(payload) : await copyItems(payload);
+      summarizeOperationResult(
+        isOperationActive(res)
+          ? moveCopyState.mode === "move" ? "Move" : "Copy"
+          : moveCopyState.mode === "move" ? "Move finished" : "Copy finished",
+        res
+      );
+      setMoveCopyState(null);
+      clearSelection();
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setOpBusy(false);
+    }
+  };
+
+  const handlePasteHere = async () => {
+    if (!clipboard || clipboard.items.length === 0 || opBusy) return;
+    setOpBusy(true);
+    try {
+      const targets: OperationTarget[] = clipboard.items.map(({ entryType, id }) => ({
+        entryType,
+        id,
+      }));
+      const payload = {
+        items: targets,
+        destinationFolderId: currentFolderId,
+        conflictPolicy: "KEEP_BOTH" as ConflictPolicy,
+        idempotencyKey: generateIdempotencyKey(),
+      };
+      const res = clipboard.mode === "cut" ? await moveItems(payload) : await copyItems(payload);
+      summarizeOperationResult(clipboard.mode === "cut" ? "Moved" : "Copied", res);
+      if (clipboard.mode === "cut") {
+        clearClipboard();
+      }
+      clearSelection();
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setOpBusy(false);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!bulkDeleteItems || bulkDeleteItems.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      const targets: OperationTarget[] = bulkDeleteItems.map(({ entryType, id }) => ({
+        entryType,
+        id,
+      }));
+      const res = await bulkSoftDelete(targets);
+      summarizeOperationResult("Moved to Recycle Bin", res);
+      setBulkDeleteItems(null);
+      clearSelection();
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleSelectionClick = (
+    entry: DirectoryEntry,
+    index: number,
+    allEntries: DirectoryEntry[],
+    opts: { shiftKey?: boolean; toggle?: boolean }
+  ) => {
+    const key = entryKey(entry.entryType, entry.id);
+    if (opts.shiftKey && lastClickedKeyRef.current) {
+      const prevIdx = allEntries.findIndex((it) => entryKey(it.entryType, it.id) === lastClickedKeyRef.current);
+      if (prevIdx >= 0) {
+        const start = Math.min(prevIdx, index);
+        const end = Math.max(prevIdx, index);
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          for (let i = start; i <= end; i++) {
+            next.add(entryKey(allEntries[i].entryType, allEntries[i].id));
+          }
+          return next;
+        });
+        lastClickedKeyRef.current = key;
+        return;
+      }
+    }
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    lastClickedKeyRef.current = key;
   };
 
   const handleCreateFolder = async (name: string) => {
@@ -272,6 +461,7 @@ export function FilesPage() {
       }
       setRenameTarget(null);
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
       ]);
@@ -279,7 +469,10 @@ export function FilesPage() {
       const apiErr = toApiClientError(err);
       setRenameError(apiErr.message);
       if (apiErr.status === 412 || apiErr.status === 404) {
-        await queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
+          queryClient.invalidateQueries({ queryKey: FILES_QUERY_KEY }),
+        ]);
       }
     } finally {
       setRenaming(false);
@@ -341,6 +534,91 @@ export function FilesPage() {
           ...breadcrumbs.slice(breadcrumbs.length - 3),
         ]
       : breadcrumbs;
+
+  const selectedEntries = items.filter((entry) => selectedKeys.has(entryKey(entry.entryType, entry.id)));
+  const selectedTargets: OperationTarget[] = selectedEntries.map((entry) => ({
+    entryType: entry.entryType,
+    id: entry.id,
+  }));
+  const selectedClipboardItems: ClipboardItem[] = selectedEntries.map((entry) => ({
+    entryType: entry.entryType,
+    id: entry.id,
+    displayName: entry.displayName,
+  }));
+  const selectedFileBytes = selectedEntries.reduce(
+    (sum, entry) => (entry.entryType === "FILE" ? sum + (entry.sizeBytes ?? 0) : sum),
+    0
+  );
+  const allDisplayedSelected = items.length > 0 && selectedEntries.length === items.length;
+  const selectionSummaryLabel =
+    selectedEntries.length === 1
+      ? selectedEntries[0].displayName
+      : `${selectedEntries.length} selected items`;
+
+  const openMoveDialog = (targets: OperationTarget[], label: string) => {
+    setMoveCopyState({ mode: "move", items: targets, label });
+  };
+  const openCopyDialog = (targets: OperationTarget[], label: string) => {
+    setMoveCopyState({ mode: "copy", items: targets, label });
+  };
+
+  // Keyboard shortcuts when file manager is active and focus is NOT inside a form control or dialog.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const inputType = tag === "input" ? (target as HTMLInputElement).type?.toLowerCase() : "";
+      const isTextInput = tag === "input" && inputType !== "checkbox" && inputType !== "radio";
+      if (
+        isTextInput ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+
+      if (mod && lower === "a" && items.length > 0) {
+        e.preventDefault();
+        setSelectionState({
+          folderId: currentFolderId,
+          keys: new Set(items.map((entry) => `${entry.entryType}:${entry.id}`)),
+        });
+      } else if (mod && lower === "c" && selectedClipboardItems.length > 0) {
+        e.preventDefault();
+        setCopy(selectedClipboardItems, currentFolderId);
+        toast.info(`Copied ${selectedClipboardItems.length} item${selectedClipboardItems.length === 1 ? "" : "s"} to clipboard`);
+      } else if (mod && lower === "x" && selectedClipboardItems.length > 0) {
+        e.preventDefault();
+        setCut(selectedClipboardItems, currentFolderId);
+        toast.info(`Cut ${selectedClipboardItems.length} item${selectedClipboardItems.length === 1 ? "" : "s"} to clipboard`);
+      } else if (mod && lower === "v" && clipboard && clipboard.items.length > 0) {
+        e.preventDefault();
+        void handlePasteHere();
+      } else if (e.key === "F2" && selectedEntries.length === 1) {
+        e.preventDefault();
+        const entry = selectedEntries[0];
+        if (entry.entryType === "FOLDER") {
+          setRenameFolderError(null);
+          setRenameFolderTarget(entry);
+        } else {
+          handleRequestRename(entryToFileItem(entry));
+        }
+      } else if (e.key === "Delete" && selectedClipboardItems.length > 0) {
+        e.preventDefault();
+        setBulkDeleteItems(selectedClipboardItems);
+      } else if (e.key === "Escape" && selectedEntries.length > 0) {
+        e.preventDefault();
+        lastClickedKeyRef.current = null;
+        setSelectionState({ folderId: currentFolderId, keys: new Set() });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   return (
     <div
@@ -408,6 +686,32 @@ export function FilesPage() {
 
         {/* Controls */}
         <div className="flex flex-wrap items-center gap-2">
+          {clipboard && clipboard.items.length > 0 && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary/10 px-2 py-1">
+              <Button
+                type="button"
+                size="sm"
+                className="h-6.5 gap-1 px-2 text-xs"
+                disabled={opBusy}
+                onClick={() => void handlePasteHere()}
+              >
+                {opBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                )}
+                Paste here ({clipboard.items.length})
+              </Button>
+              <button
+                type="button"
+                aria-label="Clear clipboard"
+                onClick={clearClipboard}
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -503,6 +807,107 @@ export function FilesPage() {
         </div>
       </div>
 
+      {/* Contextual selection toolbar */}
+      {selectedEntries.length > 0 && (
+        <div
+          role="region"
+          aria-label="Selection actions"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-foreground tabular-nums">
+              {selectedEntries.length} selected
+            </span>
+            {totalPages > 1 && (
+              <span className="text-muted-foreground">(this page only)</span>
+            )}
+            {selectedFileBytes > 0 && (
+              <span className="font-mono text-muted-foreground tabular-nums">
+                · {formatBytes(selectedFileBytes)}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs"
+              disabled={opBusy}
+              onClick={() => openMoveDialog(selectedTargets, selectionSummaryLabel)}
+            >
+              <FolderInput className="h-3.5 w-3.5" />
+              Move
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs"
+              disabled={opBusy}
+              onClick={() => openCopyDialog(selectedTargets, selectionSummaryLabel)}
+            >
+              <Copy className="h-3.5 w-3.5" />
+              Copy
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs"
+              disabled={opBusy}
+              onClick={() => {
+                setCut(selectedClipboardItems, currentFolderId);
+                toast.info(`Cut ${selectedClipboardItems.length} item${selectedClipboardItems.length === 1 ? "" : "s"}`);
+              }}
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              Cut
+            </Button>
+            {selectedEntries.length === 1 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7.5 gap-1 px-2.5 text-xs"
+                onClick={() => {
+                  const entry = selectedEntries[0];
+                  if (entry.entryType === "FOLDER") {
+                    setRenameFolderError(null);
+                    setRenameFolderTarget(entry);
+                  } else {
+                    handleRequestRename(entryToFileItem(entry));
+                  }
+                }}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Rename
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={bulkDeleting}
+              onClick={() => setBulkDeleteItems(selectedClipboardItems)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7.5 px-2 text-xs"
+              onClick={clearSelection}
+            >
+              Clear
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Error state */}
       {isError && (
         <div
@@ -578,7 +983,21 @@ export function FilesPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-muted/60 text-xs font-medium text-muted-foreground">
-                  <th className="px-4 py-2.5">Name</th>
+                  <th className="w-10 pl-4 pr-1 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label={totalPages > 1 ? "Select all items on this page" : "Select all items"}
+                      checked={allDisplayedSelected}
+                      onChange={() => {
+                        if (allDisplayedSelected) clearSelection();
+                        else {
+                          setSelectedKeys(new Set(items.map((it) => entryKey(it.entryType, it.id))));
+                        }
+                      }}
+                      className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                    />
+                  </th>
+                  <th className="px-3 py-2.5">Name</th>
                   <th className="hidden sm:table-cell px-4 py-2.5 w-28">Size</th>
                   <th className="hidden md:table-cell px-4 py-2.5 w-40">Last modified</th>
                   <th className="px-4 py-2.5 w-14 text-right">
@@ -587,17 +1006,42 @@ export function FilesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {items.map((entry) => {
+                {items.map((entry, idx) => {
+                  const key = entryKey(entry.entryType, entry.id);
+                  const isSelected = selectedKeys.has(key);
+                  const cutDim = isCut(entry.entryType, entry.id);
                   if (entry.entryType === "FOLDER") {
                     return (
                       <tr
                         key={`folder-${entry.id}`}
-                        className="group transition-colors duration-150 hover:bg-secondary/50"
+                        className={cn(
+                          "group transition-colors duration-150 hover:bg-secondary/50",
+                          isSelected && "bg-primary/10",
+                          cutDim && "opacity-50"
+                        )}
                       >
-                        <td className="px-4 py-2.5 max-w-0">
+                        <td className="w-10 pl-4 pr-1 py-2.5">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              const native = e.nativeEvent as MouseEvent;
+                              handleSelectionClick(entry, idx, items, { shiftKey: native.shiftKey, toggle: true });
+                            }}
+                            aria-label={`Select folder ${entry.displayName}`}
+                            className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 max-w-0">
                           <button
                             type="button"
-                            onClick={() => navigate(`/folders/${entry.id}`)}
+                            onClick={(e) => {
+                              if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                handleSelectionClick(entry, idx, items, { shiftKey: e.shiftKey, toggle: true });
+                                return;
+                              }
+                              navigate(`/folders/${entry.id}`);
+                            }}
                             onDoubleClick={() => navigate(`/folders/${entry.id}`)}
                             className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
                           >
@@ -639,7 +1083,7 @@ export function FilesPage() {
                                 <MoreHorizontal className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuContent align="end" className="w-48">
                               <DropdownMenuItem onClick={() => navigate(`/folders/${entry.id}`)}>
                                 <FolderOpen className="h-4 w-4" />
                                 Open
@@ -647,6 +1091,27 @@ export function FilesPage() {
                               <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
                                 <Info className="h-4 w-4" />
                                 Properties
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => openMoveDialog([{ entryType: "FOLDER", id: entry.id }], entry.displayName)}
+                              >
+                                <FolderInput className="h-4 w-4" />
+                                Move to…
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => openCopyDialog([{ entryType: "FOLDER", id: entry.id }], entry.displayName)}
+                              >
+                                <Copy className="h-4 w-4" />
+                                Copy to…
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setCut([{ entryType: "FOLDER", id: entry.id, displayName: entry.displayName }], currentFolderId);
+                                  toast.info(`Cut "${entry.displayName}"`);
+                                }}
+                              >
+                                <Scissors className="h-4 w-4" />
+                                Cut
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() => {
@@ -677,13 +1142,33 @@ export function FilesPage() {
                       key={file.fileId}
                       className={cn(
                         "group transition-colors duration-150 hover:bg-secondary/50",
-                        selectedFile?.fileId === file.fileId && detailsOpen && "bg-accent"
+                        selectedFile?.fileId === file.fileId && detailsOpen && "bg-accent",
+                        isSelected && "bg-primary/10",
+                        cutDim && "opacity-50"
                       )}
                     >
-                      <td className="px-4 py-2.5 max-w-0">
+                      <td className="w-10 pl-4 pr-1 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={(e) => {
+                            const native = e.nativeEvent as MouseEvent;
+                            handleSelectionClick(entry, idx, items, { shiftKey: native.shiftKey, toggle: true });
+                          }}
+                          aria-label={`Select file ${file.displayName}`}
+                          className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 max-w-0">
                         <button
                           type="button"
-                          onClick={() => handleOpenDetails(file)}
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                              handleSelectionClick(entry, idx, items, { shiftKey: e.shiftKey, toggle: true });
+                              return;
+                            }
+                            handleOpenDetails(file);
+                          }}
                           className="flex w-full items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md cursor-pointer"
                         >
                           <FileTypeIcon filename={file.displayName} contentType={file.contentType} />
@@ -718,6 +1203,12 @@ export function FilesPage() {
                           onShare={() =>
                             handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
                           }
+                          onMove={() => openMoveDialog([{ entryType: "FILE", id: file.fileId }], file.displayName)}
+                          onCopy={() => openCopyDialog([{ entryType: "FILE", id: file.fileId }], file.displayName)}
+                          onCut={() => {
+                            setCut([{ entryType: "FILE", id: file.fileId, displayName: file.displayName }], currentFolderId);
+                            toast.info(`Cut "${file.displayName}"`);
+                          }}
                           onRename={() => handleRequestRename(file)}
                           onDownload={() => void handleDownload(file)}
                           onDelete={() => handleRequestDelete(file)}
@@ -740,17 +1231,42 @@ export function FilesPage() {
             isFetching && "opacity-75"
           )}
         >
-          {items.map((entry) => {
+          {items.map((entry, idx) => {
+            const key = entryKey(entry.entryType, entry.id);
+            const isSelected = selectedKeys.has(key);
+            const cutDim = isCut(entry.entryType, entry.id);
             if (entry.entryType === "FOLDER") {
               return (
                 <div
                   key={`folder-${entry.id}`}
-                  className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong"
+                  className={cn(
+                    "group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong",
+                    isSelected && "border-primary bg-primary/5 ring-1 ring-primary/40",
+                    cutDim && "opacity-50"
+                  )}
                 >
+                  <label className="absolute left-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-md bg-background/85 backdrop-blur-xs border border-border cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={(e) => {
+                        const native = e.nativeEvent as MouseEvent;
+                        handleSelectionClick(entry, idx, items, { shiftKey: native.shiftKey, toggle: true });
+                      }}
+                      aria-label={`Select folder ${entry.displayName}`}
+                      className="h-3.5 w-3.5 accent-primary cursor-pointer"
+                    />
+                  </label>
                   <button
                     type="button"
                     aria-label={`Open folder ${entry.displayName}`}
-                    onClick={() => navigate(`/folders/${entry.id}`)}
+                    onClick={(e) => {
+                      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                        handleSelectionClick(entry, idx, items, { shiftKey: e.shiftKey, toggle: true });
+                        return;
+                      }
+                      navigate(`/folders/${entry.id}`);
+                    }}
                     className="flex h-32 w-full items-center justify-center border-b border-border bg-primary/5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <Folder className="h-12 w-12 text-primary/80" strokeWidth={1.5} />
@@ -774,9 +1290,23 @@ export function FilesPage() {
                           <MoreHorizontal className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
+                      <DropdownMenuContent align="end" className="w-48">
                         <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
                           <Info className="h-4 w-4" /> Properties
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => openMoveDialog([{ entryType: "FOLDER", id: entry.id }], entry.displayName)}>
+                          <FolderInput className="h-4 w-4" /> Move to…
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => openCopyDialog([{ entryType: "FOLDER", id: entry.id }], entry.displayName)}>
+                          <Copy className="h-4 w-4" /> Copy to…
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setCut([{ entryType: "FOLDER", id: entry.id, displayName: entry.displayName }], currentFolderId);
+                            toast.info(`Cut "${entry.displayName}"`);
+                          }}
+                        >
+                          <Scissors className="h-4 w-4" /> Cut
                         </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => { setRenameFolderError(null); setRenameFolderTarget(entry); }}>
                           <Pencil className="h-4 w-4" /> Rename
@@ -796,14 +1326,34 @@ export function FilesPage() {
               <div
                 key={file.fileId}
                 className={cn(
-                  "group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong",
-                  selectedFile?.fileId === file.fileId && detailsOpen && "border-primary/50 bg-accent/40"
+                  "group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-colors duration-150 hover:border-border-strong",
+                  selectedFile?.fileId === file.fileId && detailsOpen && "border-primary/50 bg-accent/40",
+                  isSelected && "border-primary bg-primary/5 ring-1 ring-primary/40",
+                  cutDim && "opacity-50"
                 )}
               >
+                <label className="absolute left-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-md bg-background/85 backdrop-blur-xs border border-border cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={(e) => {
+                      const native = e.nativeEvent as MouseEvent;
+                      handleSelectionClick(entry, idx, items, { shiftKey: native.shiftKey, toggle: true });
+                    }}
+                    aria-label={`Select file ${file.displayName}`}
+                    className="h-3.5 w-3.5 accent-primary cursor-pointer"
+                  />
+                </label>
                 <button
                   type="button"
                   aria-label={`Open details for ${file.displayName}`}
-                  onClick={() => handleOpenDetails(file)}
+                  onClick={(e) => {
+                    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                      handleSelectionClick(entry, idx, items, { shiftKey: e.shiftKey, toggle: true });
+                      return;
+                    }
+                    handleOpenDetails(file);
+                  }}
                   className="flex h-32 w-full items-center justify-center border-b border-border bg-muted/75 overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <FileThumbnail file={file} />
@@ -833,6 +1383,12 @@ export function FilesPage() {
                     onShare={() =>
                       handleOpenShare({ fileId: file.fileId, displayName: file.displayName })
                     }
+                    onMove={() => openMoveDialog([{ entryType: "FILE", id: file.fileId }], file.displayName)}
+                    onCopy={() => openCopyDialog([{ entryType: "FILE", id: file.fileId }], file.displayName)}
+                    onCut={() => {
+                      setCut([{ entryType: "FILE", id: file.fileId, displayName: file.displayName }], currentFolderId);
+                      toast.info(`Cut "${file.displayName}"`);
+                    }}
                     onRename={() => handleRequestRename(file)}
                     onDownload={() => void handleDownload(file)}
                     onDelete={() => handleRequestDelete(file)}
@@ -961,6 +1517,55 @@ export function FilesPage() {
         }}
         onConfirm={() => void handleConfirmDelete()}
       />
+
+      <MoveCopyDialog
+        open={Boolean(moveCopyState)}
+        mode={moveCopyState?.mode ?? "move"}
+        items={moveCopyState?.items ?? []}
+        itemSummaryLabel={moveCopyState?.label ?? ""}
+        currentFolderId={currentFolderId}
+        busy={opBusy}
+        onOpenChange={(open) => {
+          if (!open && !opBusy) setMoveCopyState(null);
+        }}
+        onConfirm={handleConfirmMoveCopy}
+      />
+
+      <Dialog
+        open={Boolean(bulkDeleteItems)}
+        onOpenChange={(open) => {
+          if (!open && !bulkDeleting) setBulkDeleteItems(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move selected items to Recycle Bin?</DialogTitle>
+            <DialogDescription>
+              {bulkDeleteItems?.length ?? 0} selected item{(bulkDeleteItems?.length ?? 0) === 1 ? "" : "s"} will be
+              moved to the Recycle Bin and retained for 7 days before permanent removal.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={bulkDeleting}
+              onClick={() => setBulkDeleteItems(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={bulkDeleting}
+              onClick={() => void handleConfirmBulkDelete()}
+            >
+              {bulkDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Move to Recycle Bin
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -1022,6 +1627,9 @@ function FileActionsMenu({
   onVersions,
   onNewVersion,
   onShare,
+  onMove,
+  onCopy,
+  onCut,
   onRename,
   onDownload,
   onDelete,
@@ -1031,6 +1639,9 @@ function FileActionsMenu({
   onVersions: () => void;
   onNewVersion: () => void;
   onShare: () => void;
+  onMove: () => void;
+  onCopy: () => void;
+  onCut: () => void;
   onRename: () => void;
   onDownload: () => void;
   onDelete: () => void;
@@ -1065,6 +1676,20 @@ function FileActionsMenu({
           <Link2 className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
           Share
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={onMove}>
+          <FolderInput className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
+          Move to…
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onCopy}>
+          <Copy className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
+          Copy to…
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onCut}>
+          <Scissors className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
+          Cut
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem onClick={onRename}>
           <Pencil className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
           Rename

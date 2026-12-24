@@ -7,6 +7,7 @@ import com.objectstorage.file.FolderService.FolderPermanentDeleteResponse;
 import com.objectstorage.file.FolderService.FolderPropertiesDto;
 import com.objectstorage.file.FolderService.FolderRestoreResultDto;
 import com.objectstorage.file.FolderService.FolderTrashItemDto;
+import com.objectstorage.file.FolderService.FolderTreePageDto;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
 import jakarta.validation.Valid;
@@ -61,6 +62,16 @@ class FolderController {
             @Size(max = 255, message = "Folder name must not exceed 255 characters.")
             String name
     ) {
+    }
+
+    @GetMapping("/tree")
+    ResponseEntity<FolderTreePageDto> listChildFolders(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(value = "parentId", required = false) UUID parentId,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "50") int size) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        return ResponseEntity.ok(folderService.listChildFoldersPage(principal.userId(), parentId, page, size));
     }
 
     @GetMapping("/contents")
