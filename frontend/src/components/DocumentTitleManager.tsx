@@ -55,6 +55,7 @@ export function DocumentTitleManager() {
   useEffect(() => {
     const activeTransfer = items.filter((it) => TRANSFERRING_STATUSES.has(it.status));
     const verifying = items.some((it) => it.status === "verifying");
+    const scanning = items.some((it) => it.status === "scanning");
 
     let nextTitle = resolveRouteTitle(pathname) || DEFAULT_TITLE;
 
@@ -65,10 +66,12 @@ export function DocumentTitleManager() {
         0
       );
       const percent =
-        totalBytes > 0 ? Math.min(100, Math.max(0, Math.round((uploadedBytes / totalBytes) * 100))) : 0;
+        totalBytes > 0 ? Math.min(99, Math.max(0, Math.round((uploadedBytes / totalBytes) * 100))) : 0;
       nextTitle = `↑ ${percent}% · OBSTRIX`;
     } else if (verifying) {
       nextTitle = "Verifying · OBSTRIX";
+    } else if (scanning) {
+      nextTitle = "Scanning · OBSTRIX";
     }
 
     if (document.title !== nextTitle) {

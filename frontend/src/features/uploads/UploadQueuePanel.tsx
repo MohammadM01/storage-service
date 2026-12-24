@@ -3,7 +3,9 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Folder,
   Loader2,
   Pause,
   Play,
@@ -62,6 +64,8 @@ function statusBadge(status: UploadItemStatus): { label: string; variant: "succe
       return { label: "Failed", variant: "destructive" };
     case "canceled":
       return { label: "Cancelled", variant: "outline" };
+    case "skipped":
+      return { label: "Skipped", variant: "outline" };
     default:
       return { label: "Queued", variant: "secondary" };
   }
@@ -105,11 +109,17 @@ function opTypeLabel(op: OperationResult): string {
 export function UploadQueuePanel() {
   const {
     items,
+    groups,
     resumableSessions,
     drawerOpen,
     setDrawerOpen,
     pauseUpload,
     resumeUpload,
+    pauseGroup,
+    resumeGroup,
+    cancelGroup,
+    retryGroupFailed,
+    dismissGroup,
     resumeServerSession,
     cancelServerSession,
     cancelUpload,
@@ -131,13 +141,24 @@ export function UploadQueuePanel() {
   const [tab, setTab] = useState<"active" | "resumable" | "operations">("active");
   const [cancelConfirmId, setCancelConfirmId] = useState<string | null>(null);
   const [cancelingRemote, setCancelingRemote] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
 
   const reselectInputRef = useRef<HTMLInputElement>(null);
   const reselectTargetRef = useRef<ResumableSessionSummary | null>(null);
 
-  // Stay accessible whenever there are active queue items, resumable sessions, or bulk ops.
-  const hasAny = items.length > 0 || resumableSessions.length > 0 || operations.length > 0;
+  // Stay accessible whenever there are active queue items, groups, resumable sessions, or bulk ops.
+  const hasAny = items.length > 0 || groups.length > 0 || resumableSessions.length > 0 || operations.length > 0;
   if (!hasAny) return null;
+
+  const standaloneItems = items.filter((it) => !it.groupId);
+  const toggleGroupExpand = (gid: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(gid)) next.delete(gid);
+      else next.add(gid);
+      return next;
+    });
+  };
 
   // Derived visibility & active tab (zero setState during render or effects).
   const isDrawerVisible = drawerOpen || opsDrawerRequested;
@@ -149,9 +170,9 @@ export function UploadQueuePanel() {
   const activeCount = items.filter((it) =>
     ["queued", "hashing", "uploading", "reconnecting", "confirming", "verifying", "scanning"].includes(it.status)
   ).length;
-  const attentionCount = items.filter((it) =>
-    ["paused", "failed"].includes(it.status)
-  ).length;
+  const attentionCount =
+    items.filter((it) => ["paused", "failed"].includes(it.status)).length +
+    groups.filter((g) => Boolean(g.needsReselection) && !g.cancelled).length;
   const completedCount = items.filter((it) => it.status === "completed").length;
 
   const handleTriggerReselect = (session: ResumableSessionSummary) => {
@@ -194,9 +215,9 @@ export function UploadQueuePanel() {
           onClick={() => {
             setDrawerOpen(true);
             selectTab(
-              activeOpCount > 0 || (items.length === 0 && resumableSessions.length === 0)
+              activeOpCount > 0 || (items.length === 0 && groups.length === 0 && resumableSessions.length === 0)
                 ? "operations"
-                : items.length === 0 && resumableSessions.length > 0
+                : items.length === 0 && groups.length === 0 && resumableSessions.length > 0
                   ? "resumable"
                   : "active"
             );
@@ -308,12 +329,246 @@ export function UploadQueuePanel() {
 
         {!minimized && activeTab === "active" && (
           <ul className="max-h-80 divide-y divide-border overflow-y-auto">
-            {items.length === 0 ? (
+            {groups.length === 0 && standaloneItems.length === 0 ? (
               <li className="px-4 py-6 text-center text-xs text-muted-foreground">
                 No active transfers in this tab.
               </li>
             ) : (
-              items.map((item) => {
+              <>
+                {groups.map((grp) => {
+                  const gItems = items.filter((it) => it.groupId === grp.groupId);
+                  const completed = gItems.filter((it) => it.status === "completed").length;
+                  const failed = gItems.filter((it) => it.status === "failed").length;
+                  const canceled = gItems.filter((it) => it.status === "canceled").length;
+                  const skipped = grp.skippedCount + gItems.filter((it) => it.status === "skipped").length;
+                  const verifying = gItems.filter((it) => it.status === "verifying").length;
+                  const scanning = gItems.filter((it) => it.status === "scanning").length;
+                  const uploading = gItems.filter((it) =>
+                    ["hashing", "uploading", "reconnecting", "confirming"].includes(it.status)
+                  ).length;
+                  const pending = gItems.filter((it) => it.status === "queued").length;
+                  const totalBytes = gItems.reduce((acc, it) => acc + Math.max(0, it.file.size), 0);
+                  const uploadedBytes = gItems.reduce(
+                    (acc, it) =>
+                      it.status === "completed"
+                        ? acc + Math.max(0, it.file.size)
+                        : acc + Math.min(Math.max(0, it.uploadedBytes), Math.max(0, it.file.size)),
+                    0
+                  );
+                  const hasPendingSecurity = verifying > 0 || scanning > 0;
+                  const rawPct = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : (completed > 0 || grp.emptyFoldersCount > 0 ? 100 : 0);
+                  // Never report 100% completed while verification or required malware scanning remains pending!
+                  const pct = hasPendingSecurity ? Math.min(99, rawPct) : Math.min(100, rawPct);
+                  const activeSpeed = gItems.reduce((acc, it) => acc + (it.speedBytesPerSec ?? 0), 0);
+                  const remainingBytes = Math.max(0, totalBytes - uploadedBytes);
+                  const eta = activeSpeed > 0 ? formatEta(Math.ceil(remainingBytes / activeSpeed)) : null;
+                  const groupActive = pending > 0 || uploading > 0 || verifying > 0 || scanning > 0;
+                  const isExpanded = expandedGroups.has(grp.groupId);
+                  const retryableFailed = gItems.filter((it) => it.status === "failed" && it.retryable).length;
+
+                  return (
+                    <li key={`grp-${grp.groupId}`} className="bg-muted/15 px-4 py-3 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupExpand(grp.groupId)}
+                          className="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
+                          aria-expanded={isExpanded}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
+                              <p className="truncate text-xs font-medium text-foreground">{grp.rootName}</p>
+                              <Badge
+                                variant={
+                                  grp.cancelled
+                                    ? "outline"
+                                    : grp.needsReselection && gItems.length === 0
+                                      ? "warning"
+                                      : failed > 0 && !groupActive
+                                        ? "destructive"
+                                        : scanning > 0
+                                          ? "warning"
+                                          : groupActive
+                                            ? "secondary"
+                                            : "success"
+                                }
+                                className="text-[10px] py-0 shrink-0"
+                              >
+                                {grp.cancelled
+                                  ? "Cancelled"
+                                  : grp.needsReselection && gItems.length === 0
+                                    ? "Reselect folder"
+                                    : grp.paused
+                                      ? "Paused"
+                                      : scanning > 0
+                                        ? "Scanning"
+                                        : verifying > 0
+                                          ? "Verifying"
+                                          : groupActive
+                                            ? `${pct}%`
+                                            : failed > 0
+                                              ? `${failed} failed`
+                                              : "Completed"}
+                              </Badge>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              to {grp.destinationLabel} · {completed}/{gItems.length} files
+                              {totalBytes > 0 ? ` · ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}` : ""}
+                              {activeSpeed > 0 ? ` · ${formatBytes(Math.round(activeSpeed))}/s` : ""}
+                              {eta ? ` · ${eta}` : ""}
+                            </p>
+                            <p className="text-[10px] font-mono text-muted-foreground tabular-nums">
+                              {[
+                                pending > 0 ? `${pending} queued` : "",
+                                uploading > 0 ? `${uploading} uploading` : "",
+                                verifying > 0 ? `${verifying} verifying` : "",
+                                scanning > 0 ? `${scanning} scanning` : "",
+                                failed > 0 ? `${failed} failed` : "",
+                                skipped > 0 ? `${skipped} skipped` : "",
+                                canceled > 0 ? `${canceled} cancelled` : "",
+                              ].filter(Boolean).join(" · ")}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {groupActive && !grp.paused && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6"
+                              onClick={() => pauseGroup(grp.groupId)}
+                              aria-label={`Pause folder upload ${grp.rootName}`}
+                              title="Pause group"
+                            >
+                              <Pause className="h-3 w-3" />
+                            </Button>
+                          )}
+                          {grp.paused && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6"
+                              onClick={() => resumeGroup(grp.groupId)}
+                              aria-label={`Resume folder upload ${grp.rootName}`}
+                              title="Resume group"
+                            >
+                              <Play className="h-3 w-3" />
+                            </Button>
+                          )}
+                          {retryableFailed > 0 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6 text-primary"
+                              onClick={() => retryGroupFailed(grp.groupId)}
+                              aria-label={`Retry failed files in ${grp.rootName}`}
+                              title="Retry failed files only"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                            </Button>
+                          )}
+                          {groupActive || grp.paused ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6 text-destructive"
+                              onClick={() => void cancelGroup(grp.groupId)}
+                              aria-label={`Cancel folder upload ${grp.rootName}`}
+                              title="Cancel group"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              className="h-6 w-6"
+                              onClick={() => dismissGroup(grp.groupId)}
+                              aria-label={`Dismiss folder upload ${grp.rootName}`}
+                              title="Dismiss group"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <Progress
+                        value={pct}
+                        className="h-1.5"
+                        indicatorClassName={
+                          scanning > 0 || verifying > 0
+                            ? "bg-amber-500 animate-pulse"
+                            : grp.cancelled
+                              ? "bg-muted-foreground"
+                              : grp.needsReselection && gItems.length === 0
+                                ? "bg-amber-500"
+                                : failed > 0 && !groupActive
+                                  ? "bg-destructive"
+                                  : "bg-primary"
+                        }
+                        label={`Progress for folder ${grp.rootName}`}
+                      />
+                      {grp.needsReselection && gItems.length === 0 && !grp.cancelled && (
+                        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-snug text-foreground">
+                          Page refreshed before finishing. Reselect this folder (with{" "}
+                          <span className="font-medium">Merge</span>) or resume saved chunks in the{" "}
+                          <button
+                            type="button"
+                            onClick={() => selectTab("resumable")}
+                            className="underline font-medium cursor-pointer"
+                          >
+                            Resumable
+                          </button>{" "}
+                          tab — completed files will not be duplicated.
+                        </p>
+                      )}
+                      {isExpanded && gItems.length > 0 && (
+                        <ul className="mt-1.5 max-h-40 divide-y divide-border/60 overflow-y-auto rounded-md border border-border bg-card px-2 py-1 text-[11px]">
+                          {gItems.slice(0, 60).map((it) => {
+                            const b = statusBadge(it.status);
+                            return (
+                              <li key={it.id} className="flex items-center justify-between gap-2 py-1">
+                                <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground">
+                                  {it.relativePath ?? it.file.name}
+                                </span>
+                                <Badge variant={b.variant} className="text-[9px] py-0 shrink-0">
+                                  {b.label}
+                                </Badge>
+                                {(it.status === "queued" || it.status === "uploading") && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Cancel ${it.file.name}`}
+                                    onClick={() => cancelUpload(it.id)}
+                                    className="text-muted-foreground hover:text-destructive cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
+                          {gItems.length > 60 && (
+                            <li className="py-1 text-center text-[10px] text-muted-foreground">
+                              …and {gItems.length - 60} more files
+                            </li>
+                          )}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
+                {standaloneItems.map((item) => {
                 const badge = statusBadge(item.status);
                 const eta = formatEta(item.etaSeconds);
                 const speed =
@@ -451,11 +706,19 @@ export function UploadQueuePanel() {
 
                     {(isRunning || item.status === "paused") && (
                       <Progress
-                        value={item.status === "confirming" || item.status === "verifying" ? 100 : item.progress}
+                        value={
+                          item.status === "confirming" ||
+                          item.status === "verifying" ||
+                          item.status === "scanning"
+                            ? Math.min(99, item.progress || 99)
+                            : item.progress
+                        }
                         className="h-1.5"
                         indicatorClassName={
-                          item.status === "verifying" || item.status === "confirming"
-                            ? "bg-primary/60 animate-pulse"
+                          item.status === "verifying" ||
+                          item.status === "confirming" ||
+                          item.status === "scanning"
+                            ? "bg-amber-500 animate-pulse"
                             : item.status === "paused" || item.status === "reconnecting"
                               ? "bg-amber-500"
                               : "bg-primary"
@@ -465,7 +728,8 @@ export function UploadQueuePanel() {
                     )}
                   </li>
                 );
-              })
+              })}
+              </>
             )}
           </ul>
         )}

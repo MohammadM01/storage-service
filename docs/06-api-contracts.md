@@ -535,3 +535,9 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | `POST` | `/api/v1/operations/{operationId}/cancel` | Session *(CSRF)* | Race-safe cancellation of `QUEUED`/`RUNNING` operations (`200 OK`, returns updated `OperationResultDto`). |
 | `POST` | `/api/v1/operations/{operationId}/retry` | Session *(CSRF)* | Reset strictly `FAILED` items of `FAILED`/`PARTIALLY_COMPLETED` op and re-enqueue async (`202 Accepted`, `15/min`). |
 | `POST` | `/api/v1/operations/{operationId}/advance` | Session *(CSRF)* | Bounded authenticated single-batch advancement for cloud scale-to-zero deployments (`200 OK`, `60/min`). |
+
+### Recursive Folder Uploads (`FolderController` - `2` new endpoints, Phase 14)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/folders/ensure-batch` | Session *(CSRF)* | Idempotent parent-first batch directory creation & preflight conflict detection (`checkConflictsOnly=true`, max `500` paths/batch, `MERGE`/`KEEP_BOTH`/`SKIP`). Accepts optional `batchId` (generated if omitted, returned in response) so `>500`-path multi-batch uploads share consistent conflict resolution and record authoritative provenance (`V25`). Validates every segment via `RelativePathValidator` (rejects absolute, drive-letter, UNC, `\`, `..`, `.`, null/control chars, depth `> 50`). Never overwrites existing files with folders. |
+| `POST` | `/api/v1/folders/cleanup-empty` | Session *(CSRF)* | Deepest-first safe removal of empty directories created strictly by the caller's upload `batchId` (required, `V25`). Optional `folderIds` narrows within that batch only. Never deletes pre-existing empty folders, folders from other batches/accounts, concurrently modified folders (`lock_version > 0`), or folders containing any child folders or files. |

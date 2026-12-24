@@ -16,7 +16,11 @@ import { ACTIVITY_QUERY_KEY } from "@/features/activity/api";
 import { ADMIN_QUERY_KEY } from "@/features/admin/api";
 import { useAuth } from "@/features/auth/AuthContext";
 import { FILES_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from "@/features/files/api";
-import { FOLDERS_QUERY_KEY } from "@/features/files/foldersApi";
+import {
+  cleanupEmptyFolders,
+  ensureFolderBatch,
+  FOLDERS_QUERY_KEY,
+} from "@/features/files/foldersApi";
 import type { FileUploadResponse } from "@/features/files/types";
 import { QUOTA_QUERY_KEY } from "@/features/quota/api";
 import {
@@ -47,20 +51,107 @@ import {
   type MultipartSession,
   type ResumableSessionSummary,
 } from "./multipartApi";
-import type { DuplicatePolicy, UploadQueueItem } from "./types";
+import type { FolderUploadConfirmPlan } from "./FolderUploadPreviewDialog";
+import type { DuplicatePolicy, UploadGroup, UploadQueueItem } from "./types";
 import { validateUploadFile } from "./validation";
 
 const MAX_AUTO_RETRIES = 3;
 const RETRY_BASE_MS = 1_500;
 const RETRY_CAP_MS = 15_000;
 const VERIFY_POLL_INTERVAL_MS = 2_000;
+const ENSURE_BATCH_CHUNK_SIZE = 200;
+const MAX_GLOBAL_MULTIPART_PARTS = 4;
+const UPLOAD_GROUPS_STORAGE_PREFIX = "obstrix-upload-groups:";
+
+function uploadGroupsStorageKey(userId: string): string {
+  return `${UPLOAD_GROUPS_STORAGE_PREFIX}${userId}`;
+}
+
+function loadPersistedGroups(userId: string | null): UploadGroup[] {
+  if (!userId || typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(uploadGroupsStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((g): g is UploadGroup => Boolean(g && typeof g === "object" && typeof g.groupId === "string"))
+      .map((g) => ({
+        groupId: g.groupId,
+        batchId: typeof g.batchId === "string" ? g.batchId : undefined,
+        rootName: typeof g.rootName === "string" ? g.rootName : "Folder upload",
+        destinationFolderId: typeof g.destinationFolderId === "string" ? g.destinationFolderId : null,
+        destinationLabel: typeof g.destinationLabel === "string" ? g.destinationLabel : "Root",
+        folderConflictPolicy: g.folderConflictPolicy ?? "MERGE",
+        fileConflictPolicy: g.fileConflictPolicy ?? "KEEP_BOTH",
+        createdFolderIds: Array.isArray(g.createdFolderIds) ? g.createdFolderIds.slice(0, 2000) : [],
+        totalFiles: Number.isFinite(g.totalFiles) ? g.totalFiles : 0,
+        totalBytes: Number.isFinite(g.totalBytes) ? g.totalBytes : 0,
+        skippedCount: Number.isFinite(g.skippedCount) ? g.skippedCount : 0,
+        emptyFoldersCount: Number.isFinite(g.emptyFoldersCount) ? g.emptyFoldersCount : 0,
+        paused: Boolean(g.paused),
+        cancelled: Boolean(g.cancelled),
+        createdAt: typeof g.createdAt === "string" ? g.createdAt : new Date().toISOString(),
+        // After a browser refresh, in-memory File handles are gone; surface explicit reselection recovery.
+        needsReselection: !g.cancelled && (g.totalFiles > 0 || Boolean(g.needsReselection)),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function persistGroups(userId: string | null, groups: UploadGroup[], items: UploadQueueItem[]): void {
+  if (!userId || typeof window === "undefined") return;
+  try {
+    const key = uploadGroupsStorageKey(userId);
+    // Persist ONLY unfinished, non-cancelled groups (never warn "Reselect folder" after completion!).
+    const unfinished = groups.filter((g) => {
+      if (g.cancelled) return false;
+      const gItems = items.filter((it) => it.groupId === g.groupId);
+      if (gItems.length === 0) {
+        return Boolean(g.needsReselection);
+      }
+      return gItems.some((it) =>
+        ["queued", "hashing", "uploading", "paused", "reconnecting", "confirming", "verifying", "scanning", "failed"].includes(it.status)
+      );
+    });
+    if (unfinished.length === 0) {
+      window.sessionStorage.removeItem(key);
+      return;
+    }
+    // Persist strictly non-sensitive group metadata (zero URLs, tokens, or file contents).
+    const safe = unfinished.slice(0, 20).map((g) => ({
+      groupId: g.groupId,
+      batchId: g.batchId,
+      rootName: g.rootName,
+      destinationFolderId: g.destinationFolderId,
+      destinationLabel: g.destinationLabel,
+      folderConflictPolicy: g.folderConflictPolicy,
+      fileConflictPolicy: g.fileConflictPolicy,
+      createdFolderIds: g.createdFolderIds.slice(0, 2000),
+      totalFiles: g.totalFiles,
+      totalBytes: g.totalBytes,
+      skippedCount: g.skippedCount,
+      emptyFoldersCount: g.emptyFoldersCount,
+      paused: g.paused,
+      cancelled: g.cancelled,
+      createdAt: g.createdAt,
+      needsReselection: g.needsReselection,
+    }));
+    window.sessionStorage.setItem(key, JSON.stringify(safe));
+  } catch {
+    // Storage quota or privacy mode: non-fatal.
+  }
+}
 
 interface UploadContextValue {
   items: UploadQueueItem[];
+  groups: UploadGroup[];
   resumableSessions: ResumableSessionSummary[];
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
   enqueueFiles: (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => void;
+  enqueueFolderUpload: (plan: FolderUploadConfirmPlan) => Promise<void>;
   enqueueNewVersion: (
     file: File,
     targetFileId: string,
@@ -69,6 +160,11 @@ interface UploadContextValue {
   ) => void;
   pauseUpload: (id: string) => void;
   resumeUpload: (id: string) => void;
+  pauseGroup: (groupId: string) => void;
+  resumeGroup: (groupId: string) => void;
+  cancelGroup: (groupId: string) => Promise<void>;
+  retryGroupFailed: (groupId: string) => void;
+  dismissGroup: (groupId: string) => void;
   resumeServerSession: (session: ResumableSessionSummary, file: File) => Promise<boolean>;
   cancelServerSession: (uploadId: string) => Promise<void>;
   cancelUpload: (id: string) => void;
@@ -119,16 +215,54 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   );
 
   const [items, setItems] = useState<UploadQueueItem[]>([]);
+  const [groups, setGroups] = useState<UploadGroup[]>(() => loadPersistedGroups(userId));
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const itemsRef = useRef<UploadQueueItem[]>([]);
+  const groupsRef = useRef<UploadGroup[]>([]);
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const pausedIdsRef = useRef<Set<string>>(new Set());
   const activeIdsRef = useRef<Set<string>>(new Set());
+  const activeMultipartPartsRef = useRef<number>(0);
+  const multipartPartWaitersRef = useRef<Array<() => void>>([]);
 
   useEffect(() => {
     itemsRef.current = items;
-  }, [items]);
+    groupsRef.current = groups;
+    persistGroups(userId, groups, items);
+  }, [groups, items, userId]);
+
+  const acquireMultipartPartSlot = useCallback(async (signal: AbortSignal): Promise<boolean> => {
+    if (signal.aborted) return false;
+    if (activeMultipartPartsRef.current < MAX_GLOBAL_MULTIPART_PARTS) {
+      activeMultipartPartsRef.current += 1;
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      const onWake = () => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) {
+          resolve(false);
+          return;
+        }
+        activeMultipartPartsRef.current += 1;
+        resolve(true);
+      };
+      const onAbort = () => {
+        const idx = multipartPartWaitersRef.current.indexOf(onWake);
+        if (idx >= 0) multipartPartWaitersRef.current.splice(idx, 1);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      multipartPartWaitersRef.current.push(onWake);
+    });
+  }, []);
+
+  const releaseMultipartPartSlot = useCallback(() => {
+    activeMultipartPartsRef.current = Math.max(0, activeMultipartPartsRef.current - 1);
+    const next = multipartPartWaitersRef.current.shift();
+    if (next) next();
+  }, []);
 
   const transferConfigQuery = useQuery({
     queryKey: ["uploads", "config"],
@@ -243,7 +377,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
               lastTs = now;
               lastLoaded = loaded;
             }
-            const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+            const pct = total > 0 ? Math.min(loaded >= total ? 99 : 100, Math.round((loaded / total) * 100)) : 0;
             const remaining = Math.max(0, total - loaded);
             const eta = emaSpeed && emaSpeed > 0 ? Math.ceil(remaining / emaSpeed) : null;
             updateItem(item.id, {
@@ -263,7 +397,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           const targetVersionId = response.data.versionId;
           updateItem(item.id, {
             status: "scanning",
-            progress: 100,
+            progress: 99,
             uploadedBytes: item.file.size,
             speedBytesPerSec: null,
             etaSeconds: null,
@@ -347,6 +481,17 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             etaSeconds: null,
             errorMessage: undefined,
             errorCode: undefined,
+          });
+          return;
+        } else if (apiErr.errorCode === "DUPLICATE_FILENAME" && item.duplicatePolicy === "CANCEL") {
+          updateItem(item.id, {
+            status: "skipped",
+            progress: 100,
+            speedBytesPerSec: null,
+            etaSeconds: null,
+            errorMessage: "Already exists — skipped.",
+            errorCode: "DUPLICATE_FILENAME",
+            retryable: false,
           });
         } else if (apiErr.errorCode === "CANCELED") {
           updateItem(item.id, {
@@ -514,6 +659,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             let refreshedExpiredUrl = false;
             while (!uploaded && !signal.aborted && !pausedIdsRef.current.has(item.id)) {
               attempt++;
+              const hasSlot = await acquireMultipartPartSlot(signal);
+              if (!hasSlot || signal.aborted || pausedIdsRef.current.has(item.id)) {
+                if (hasSlot) releaseMultipartPartSlot();
+                return;
+              }
               try {
                 if (!useProxied) {
                   // Direct browser -> object storage flow (signed URL stays strictly in local memory).
@@ -623,6 +773,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                 }
                 fatalError = err;
                 return;
+              } finally {
+                releaseMultipartPartSlot();
               }
             }
           }
@@ -655,7 +807,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         } else {
           updateItem(item.id, {
             status: "verifying",
-            progress: 100,
+            progress: 99,
             uploadedBytes: totalBytes,
             speedBytesPerSec: null,
             etaSeconds: null,
@@ -672,7 +824,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         ) {
           updateItem(item.id, {
             status: finalSession.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
-            progress: 100,
+            progress: 99,
             speedBytesPerSec: null,
             etaSeconds: null,
           });
@@ -750,6 +902,18 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             errorMessage: undefined,
             errorCode: undefined,
           });
+          return;
+        } else if (apiErr.errorCode === "DUPLICATE_FILENAME" && item.duplicatePolicy === "CANCEL") {
+          updateItem(item.id, {
+            status: "skipped",
+            progress: 100,
+            speedBytesPerSec: null,
+            etaSeconds: null,
+            errorMessage: "Already exists — skipped.",
+            errorCode: "DUPLICATE_FILENAME",
+            retryable: false,
+          });
+          return;
         } else if (apiErr.errorCode === "CANCELED") {
           updateItem(item.id, {
             status: "canceled",
@@ -772,7 +936,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         void queryClient.invalidateQueries({ queryKey: RESUMABLE_UPLOADS_QUERY_KEY });
       }
     },
-    [invalidateAfterChange, queryClient, updateItem, userId]
+    [acquireMultipartPartSlot, invalidateAfterChange, queryClient, releaseMultipartPartSlot, updateItem, userId]
   );
 
   const startItem = useCallback(
@@ -796,16 +960,24 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     [runMultipartUpload, runSimpleUpload]
   );
 
-  // Pump queued uploads up to MAX_CONCURRENT_UPLOADS (3).
+  // Pump queued uploads up to MAX_CONCURRENT_UPLOADS (3); global multipart part transfers are bounded at 4.
   useEffect(() => {
     const slotsAvailable = MAX_CONCURRENT_UPLOADS - activeIdsRef.current.size;
     if (slotsAvailable <= 0) return;
 
-    const queued = items.filter((it) => it.status === "queued" && !activeIdsRef.current.has(it.id));
+    const pausedGroupIds = new Set(
+      groupsRef.current.filter((g) => g.paused || g.cancelled).map((g) => g.groupId)
+    );
+    const queued = items.filter(
+      (it) =>
+        it.status === "queued" &&
+        !activeIdsRef.current.has(it.id) &&
+        (!it.groupId || !pausedGroupIds.has(it.groupId))
+    );
     for (const next of queued.slice(0, slotsAvailable)) {
       void startItem(next);
     }
-  }, [items, startItem]);
+  }, [items, groups, startItem]);
 
   const enqueueFiles = useCallback(
     (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => {
@@ -845,6 +1017,226 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     },
     []
   );
+
+  const enqueueFolderUpload = useCallback(
+    async (plan: FolderUploadConfirmPlan) => {
+      const {
+        discovery,
+        destinationFolderId,
+        destinationLabel,
+        folderConflictPolicy,
+        fileConflictPolicy,
+        excludeUnsupported,
+      } = plan;
+      const groupId = generateIdempotencyKey();
+      const batchId = generateIdempotencyKey();
+      const rootName =
+        discovery.rootFolderNames.length === 1
+          ? discovery.rootFolderNames[0]
+          : discovery.rootFolderNames.length > 1
+            ? `${discovery.rootFolderNames.length} folders`
+            : "Uploaded files";
+
+      // 1. Create folder hierarchy parent-first in bounded chunks sharing one authoritative batchId.
+      const pathToFolderId = new Map<string, string>();
+      const skippedPathNorms = new Set<string>();
+      const createdFolderIds: string[] = [];
+
+      const orderedPaths = [...discovery.folderPaths];
+      for (let i = 0; i < orderedPaths.length; i += ENSURE_BATCH_CHUNK_SIZE) {
+        const chunk = orderedPaths.slice(i, i + ENSURE_BATCH_CHUNK_SIZE);
+        const batchRes = await ensureFolderBatch({
+          batchId,
+          parentFolderId: destinationFolderId,
+          paths: chunk,
+          conflictPolicy: folderConflictPolicy,
+          checkConflictsOnly: false,
+        });
+        for (const m of batchRes.mappings) {
+          const norm = m.relativePath.normalize("NFC").toLowerCase();
+          if (m.skipped || !m.folderId) {
+            skippedPathNorms.add(norm);
+          } else {
+            pathToFolderId.set(norm, m.folderId);
+          }
+        }
+        createdFolderIds.push(...batchRes.createdFolderIds);
+      }
+
+      // 2. Build upload items mapped to server-generated folder UUIDs (destination captured at enqueue!).
+      const filesToProcess = excludeUnsupported ? discovery.supportedFiles : discovery.files;
+      const newItems: UploadQueueItem[] = [];
+      let skippedCount = discovery.files.length - filesToProcess.length;
+      let totalBytes = 0;
+
+      for (const entry of filesToProcess) {
+        const folderNorm = entry.folderRelativePath
+          ? entry.folderRelativePath.normalize("NFC").toLowerCase()
+          : "";
+        if (folderNorm && skippedPathNorms.has(folderNorm)) {
+          skippedCount++;
+          continue;
+        }
+        const resolvedFolderId = folderNorm
+          ? pathToFolderId.get(folderNorm) ?? destinationFolderId
+          : destinationFolderId;
+        const mode =
+          directOnlyTransfersRef.current || entry.file.size > MAX_SIMPLE_UPLOAD_BYTES
+            ? "MULTIPART"
+            : "SIMPLE";
+        totalBytes += Math.max(0, entry.file.size);
+        newItems.push({
+          id: generateIdempotencyKey(),
+          groupId,
+          relativePath: entry.fullRelativePath,
+          file: entry.file,
+          mode,
+          duplicatePolicy: fileConflictPolicy,
+          destinationFolderId: resolvedFolderId ?? null,
+          idempotencyKey: generateIdempotencyKey(),
+          status: entry.supported ? "queued" : "skipped",
+          progress: 0,
+          uploadedBytes: 0,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          errorMessage: entry.supported ? undefined : entry.rejectionReason,
+          errorCode: entry.supported ? undefined : "CLIENT_VALIDATION",
+          retryable: entry.supported,
+        });
+      }
+
+      const group: UploadGroup = {
+        groupId,
+        batchId,
+        rootName,
+        destinationFolderId: destinationFolderId ?? null,
+        destinationLabel,
+        folderConflictPolicy,
+        fileConflictPolicy,
+        createdFolderIds,
+        totalFiles: newItems.length,
+        totalBytes,
+        skippedCount,
+        emptyFoldersCount: discovery.emptyFolderPaths.length,
+        paused: false,
+        cancelled: false,
+        createdAt: new Date().toISOString(),
+        needsReselection: false,
+      };
+
+      setGroups((prev) => [group, ...prev]);
+      if (newItems.length > 0) {
+        setItems((prev) => [...newItems, ...prev]);
+      }
+      setDrawerOpen(true);
+      await invalidateAfterChange();
+
+      if (newItems.length === 0 && createdFolderIds.length > 0) {
+        toast.success(`Created ${createdFolderIds.length} empty folder${createdFolderIds.length === 1 ? "" : "s"}`);
+      } else {
+        toast.success(
+          `Uploading "${rootName}" (${newItems.length} file${newItems.length === 1 ? "" : "s"}${skippedCount > 0 ? `, ${skippedCount} skipped` : ""})`
+        );
+      }
+    },
+    [invalidateAfterChange]
+  );
+
+  const pauseGroup = useCallback(
+    (groupId: string) => {
+      setGroups((prev) => prev.map((g) => (g.groupId === groupId ? { ...g, paused: true } : g)));
+      for (const it of itemsRef.current) {
+        if (it.groupId !== groupId) continue;
+        if (it.status === "queued" || (it.mode === "MULTIPART" && it.status === "uploading")) {
+          pausedIdsRef.current.add(it.id);
+          const ctrl = controllersRef.current.get(it.id);
+          if (ctrl) ctrl.abort();
+          updateItem(it.id, { status: "paused", speedBytesPerSec: null, etaSeconds: null });
+        }
+      }
+    },
+    [updateItem]
+  );
+
+  const resumeGroup = useCallback(
+    (groupId: string) => {
+      setGroups((prev) => prev.map((g) => (g.groupId === groupId ? { ...g, paused: false } : g)));
+      for (const it of itemsRef.current) {
+        if (it.groupId === groupId && it.status === "paused") {
+          pausedIdsRef.current.delete(it.id);
+          updateItem(it.id, { status: "queued", errorMessage: undefined, errorCode: undefined });
+        }
+      }
+    },
+    [updateItem]
+  );
+
+  const cancelGroup = useCallback(
+    async (groupId: string) => {
+      const grp = groupsRef.current.find((g) => g.groupId === groupId);
+      setGroups((prev) => prev.map((g) => (g.groupId === groupId ? { ...g, cancelled: true, paused: false } : g)));
+
+      const groupItems = itemsRef.current.filter((it) => it.groupId === groupId);
+      for (const it of groupItems) {
+        if (it.status === "completed" || it.status === "skipped") continue;
+        pausedIdsRef.current.delete(it.id);
+        const ctrl = controllersRef.current.get(it.id);
+        if (ctrl) ctrl.abort();
+        if (it.mode === "MULTIPART" && it.serverUploadId) {
+          void cancelMultipartSession(it.serverUploadId).catch(() => {});
+          if (userId) removeLocalResumableRef(userId, it.serverUploadId);
+        }
+        updateItem(it.id, {
+          status: "canceled",
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          errorMessage: "Upload canceled.",
+          errorCode: "CANCELED",
+        });
+      }
+
+      // Remove ONLY directories genuinely created by this exact batchId that are still empty.
+      if (grp && grp.batchId && grp.createdFolderIds.length > 0) {
+        try {
+          for (let i = 0; i < grp.createdFolderIds.length; i += ENSURE_BATCH_CHUNK_SIZE) {
+            await cleanupEmptyFolders(
+              grp.batchId,
+              grp.createdFolderIds.slice(i, i + ENSURE_BATCH_CHUNK_SIZE)
+            );
+          }
+        } catch {
+          // Non-fatal: folders containing completed files or modified concurrently are preserved safely.
+        }
+      }
+      toast.info(`Cancelled "${grp?.rootName ?? "folder upload"}" (completed files preserved)`);
+      await invalidateAfterChange();
+    },
+    [invalidateAfterChange, updateItem, userId]
+  );
+
+  const retryGroupFailed = useCallback(
+    (groupId: string) => {
+      setGroups((prev) => prev.map((g) => (g.groupId === groupId ? { ...g, cancelled: false, paused: false } : g)));
+      for (const it of itemsRef.current) {
+        if (it.groupId === groupId && it.status === "failed" && it.retryable) {
+          pausedIdsRef.current.delete(it.id);
+          updateItem(it.id, {
+            status: "queued",
+            speedBytesPerSec: null,
+            etaSeconds: null,
+            errorMessage: undefined,
+            errorCode: undefined,
+          });
+        }
+      }
+    },
+    [updateItem]
+  );
+
+  const dismissGroup = useCallback((groupId: string) => {
+    setGroups((prev) => prev.filter((g) => g.groupId !== groupId));
+    setItems((prev) => prev.filter((it) => it.groupId !== groupId));
+  }, []);
 
   const enqueueNewVersion = useCallback(
     (file: File, targetFileId: string, targetDisplayName: string, ifMatch?: string) => {
@@ -1069,13 +1461,20 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     <UploadContext.Provider
       value={{
         items,
+        groups,
         resumableSessions: resumableQuery.data ?? [],
         drawerOpen,
         setDrawerOpen,
         enqueueFiles,
+        enqueueFolderUpload,
         enqueueNewVersion,
         pauseUpload,
         resumeUpload,
+        pauseGroup,
+        resumeGroup,
+        cancelGroup,
+        retryGroupFailed,
+        dismissGroup,
         resumeServerSession,
         cancelServerSession,
         cancelUpload,

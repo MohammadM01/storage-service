@@ -1,4 +1,5 @@
 export type DuplicatePolicy = "KEEP_BOTH" | "NEW_VERSION" | "CANCEL";
+export type FolderConflictPolicy = "MERGE" | "KEEP_BOTH" | "SKIP";
 
 export type UploadItemStatus =
   | "queued"
@@ -11,11 +12,14 @@ export type UploadItemStatus =
   | "scanning"
   | "completed"
   | "failed"
-  | "canceled";
+  | "canceled"
+  | "skipped";
 
 export interface UploadQueueItem {
   id: string;
   file: File;
+  groupId?: string;
+  relativePath?: string;
   mode: "SIMPLE" | "MULTIPART";
   duplicatePolicy: DuplicatePolicy;
   destinationFolderId?: string | null;
@@ -41,4 +45,25 @@ export interface UploadQueueItem {
   replayed?: boolean;
   resultFileId?: string;
   resultDisplayName?: string;
+}
+
+export interface UploadGroup {
+  groupId: string;
+  /** Authoritative backend upload batch ID for provenance-safe cleanup & multi-batch consistency. */
+  batchId?: string;
+  rootName: string;
+  destinationFolderId: string | null;
+  destinationLabel: string;
+  folderConflictPolicy: FolderConflictPolicy;
+  fileConflictPolicy: DuplicatePolicy;
+  createdFolderIds: string[];
+  totalFiles: number;
+  totalBytes: number;
+  skippedCount: number;
+  emptyFoldersCount: number;
+  paused: boolean;
+  cancelled: boolean;
+  createdAt: string;
+  /** Non-sensitive recovery indicator (no URLs, tokens, or file contents). */
+  needsReselection?: boolean;
 }

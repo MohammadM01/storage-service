@@ -806,7 +806,8 @@ public class AccountDeletionService {
             jdbcTemplate.update("DELETE FROM user_notifications WHERE user_id = ?", uid);
             jdbcTemplate.update("DELETE FROM security_email_outbox WHERE user_id = ?", uid);
 
-            // Detach folder FKs on terminal purged files/uploads, remove bulk op logs, and delete folder metadata.
+            // Detach folder FKs on terminal purged files/uploads, remove bulk op & batch logs, and delete folder metadata.
+            jdbcTemplate.update("DELETE FROM folder_upload_batches WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("DELETE FROM bulk_operations WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE upload_sessions SET destination_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE files SET folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);

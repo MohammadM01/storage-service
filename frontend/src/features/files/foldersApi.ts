@@ -156,3 +156,59 @@ export async function permanentlyDeleteFolder(
     headers: ifMatch ? { "If-Match": ifMatch } : undefined,
   });
 }
+
+export type FolderUploadConflictPolicy = "MERGE" | "KEEP_BOTH" | "SKIP";
+
+export interface EnsureFolderPathResult {
+  relativePath: string;
+  folderId: string | null;
+  displayName: string;
+  created: boolean;
+  merged: boolean;
+  skipped: boolean;
+  conflictType: string | null;
+}
+
+export interface EnsureFolderBatchResult {
+  batchId: string | null;
+  mappings: EnsureFolderPathResult[];
+  skippedPaths: string[];
+  createdFolderIds: string[];
+  existingTopLevelFolderConflicts: string[];
+  existingRootFileConflicts: string[];
+}
+
+export interface CleanupEmptyFoldersResult {
+  deletedCount: number;
+  skippedCount: number;
+}
+
+export async function ensureFolderBatch(input: {
+  batchId?: string;
+  parentFolderId?: string | null;
+  paths: string[];
+  rootFileNames?: string[];
+  conflictPolicy: FolderUploadConflictPolicy;
+  checkConflictsOnly?: boolean;
+}): Promise<EnsureFolderBatchResult> {
+  const res = await apiClient.post<EnsureFolderBatchResult>("/api/v1/folders/ensure-batch", {
+    batchId: input.batchId,
+    parentFolderId: input.parentFolderId ?? null,
+    paths: input.paths,
+    rootFileNames: input.rootFileNames ?? [],
+    conflictPolicy: input.conflictPolicy,
+    checkConflictsOnly: Boolean(input.checkConflictsOnly),
+  });
+  return res.data;
+}
+
+export async function cleanupEmptyFolders(
+  batchId: string,
+  folderIds?: string[]
+): Promise<CleanupEmptyFoldersResult> {
+  const res = await apiClient.post<CleanupEmptyFoldersResult>("/api/v1/folders/cleanup-empty", {
+    batchId,
+    folderIds,
+  });
+  return res.data;
+}

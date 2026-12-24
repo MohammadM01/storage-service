@@ -5,6 +5,8 @@ import com.objectstorage.activity.ActivityService;
 import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.validation.FolderNameValidator;
 import com.objectstorage.common.validation.FolderNameValidator.ValidatedFolderName;
+import com.objectstorage.common.validation.RelativePathValidator;
+import com.objectstorage.common.validation.RelativePathValidator.ValidatedRelativePath;
 import com.objectstorage.file.FolderHierarchyService.BreadcrumbDto;
 import com.objectstorage.job.CleanupJobScheduler;
 import com.objectstorage.quota.QuotaService;
@@ -20,10 +22,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -190,6 +197,474 @@ public class FolderService {
             int totalPages,
             boolean hasMore
     ) {
+    }
+
+    public record EnsureFolderPathResult(
+            String relativePath,
+            UUID folderId,
+            String displayName,
+            boolean created,
+            boolean merged,
+            boolean skipped,
+            String conflictType
+    ) {
+    }
+
+    public record EnsureFolderBatchResult(
+            UUID batchId,
+            List<EnsureFolderPathResult> mappings,
+            List<String> skippedPaths,
+            List<UUID> createdFolderIds,
+            List<String> existingTopLevelFolderConflicts,
+            List<String> existingRootFileConflicts
+    ) {
+    }
+
+    public record CleanupEmptyFoldersResult(
+            int deletedCount,
+            int skippedCount
+    ) {
+    }
+
+    /**
+     * Backward-compatible overload creating a fresh upload batch ID automatically.
+     */
+    @Transactional
+    public EnsureFolderBatchResult ensureFolderPaths(UUID ownerUserId,
+                                                     UUID parentFolderId,
+                                                     List<String> rawPaths,
+                                                     List<String> rootFileNames,
+                                                     String rawConflictPolicy,
+                                                     boolean checkConflictsOnly) {
+        return ensureFolderPaths(ownerUserId, null, parentFolderId, rawPaths, rootFileNames, rawConflictPolicy, checkConflictsOnly);
+    }
+
+    /**
+     * Phase 14 & 14.1 idempotent batch directory creation & conflict preflight for recursive folder uploads.
+     * Tracks authoritative server-side provenance in {@code folder_upload_batches} /
+     * {@code folder_upload_batch_folders} so:
+     * <ul>
+     *   <li>{@link #cleanupEmptyFolders} can ONLY remove folders genuinely created by that exact batchId.</li>
+     *   <li>Multiple chunks ({@code >500} paths) sharing the same {@code batchId} resolve
+     *       {@code KEEP_BOTH} / {@code MERGE} / {@code SKIP} consistently across batches.</li>
+     * </ul>
+     */
+    @Transactional
+    public EnsureFolderBatchResult ensureFolderPaths(UUID ownerUserId,
+                                                     UUID requestedBatchId,
+                                                     UUID parentFolderId,
+                                                     List<String> rawPaths,
+                                                     List<String> rootFileNames,
+                                                     String rawConflictPolicy,
+                                                     boolean checkConflictsOnly) {
+        Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
+        if (rawPaths == null) {
+            throw invalidParam("paths list is required.");
+        }
+        if (rawPaths.size() > 500) {
+            throw invalidParam("At most 500 folder paths may be processed per batch.");
+        }
+        if (parentFolderId != null && !hierarchyService.isFolderChainActive(ownerUserId, parentFolderId)) {
+            throw FolderHierarchyService.folderNotFound();
+        }
+        String policy = (rawConflictPolicy == null || rawConflictPolicy.isBlank())
+                ? "MERGE"
+                : rawConflictPolicy.trim().toUpperCase(Locale.ROOT);
+        if (!"MERGE".equals(policy) && !"KEEP_BOTH".equals(policy) && !"SKIP".equals(policy)) {
+            throw invalidParam("conflictPolicy must be MERGE, KEEP_BOTH, or SKIP.");
+        }
+
+        // Validate & deduplicate all paths; reject ambiguous normalized collisions cleanly.
+        Map<String, ValidatedRelativePath> byNormalized = new LinkedHashMap<>();
+        for (String raw : rawPaths) {
+            ValidatedRelativePath valid = RelativePathValidator.validate(raw, hierarchyService.getMaxDepth());
+            ValidatedRelativePath prev = byNormalized.putIfAbsent(valid.canonicalNormalizedPath(), valid);
+            if (prev != null && !prev.canonicalDisplayPath().equals(valid.canonicalDisplayPath())) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "ambiguous-folder-path",
+                        "Ambiguous Folder Path",
+                        "Multiple folders normalize to the same case-insensitive path.",
+                        "AMBIGUOUS_FOLDER_PATH");
+            }
+        }
+
+        // Ensure every intermediate ancestor path is included and sort strictly parent-first.
+        Map<String, ValidatedRelativePath> expanded = new LinkedHashMap<>(byNormalized);
+        for (ValidatedRelativePath vp : byNormalized.values()) {
+            for (int len = 1; len < vp.depth(); len++) {
+                String normPrefix = String.join("/", vp.normalizedSegments().subList(0, len));
+                if (!expanded.containsKey(normPrefix)) {
+                    List<String> dispSub = vp.displaySegments().subList(0, len);
+                    List<String> normSub = vp.normalizedSegments().subList(0, len);
+                    expanded.put(normPrefix, new ValidatedRelativePath(
+                            dispSub, normSub, String.join("/", dispSub), normPrefix));
+                }
+            }
+        }
+
+        List<ValidatedRelativePath> ordered = expanded.values().stream()
+                .sorted(Comparator.comparingInt(ValidatedRelativePath::depth)
+                        .thenComparing(ValidatedRelativePath::canonicalNormalizedPath))
+                .toList();
+
+        // Preflight conflict check mode: zero folders created, zero side effects.
+        if (checkConflictsOnly) {
+            List<String> topConflicts = new ArrayList<>();
+            for (ValidatedRelativePath vp : ordered) {
+                if (vp.depth() == 1) {
+                    String topNorm = vp.normalizedSegments().get(0);
+                    if (findActiveFolderIdByNorm(ownerUserId, parentFolderId, topNorm) != null
+                            || hasActiveFileByNorm(ownerUserId, parentFolderId, topNorm)) {
+                        topConflicts.add(vp.displaySegments().get(0));
+                    }
+                }
+            }
+            List<String> rootFileConflicts = new ArrayList<>();
+            if (rootFileNames != null && !rootFileNames.isEmpty()) {
+                int limit = Math.min(rootFileNames.size(), 500);
+                for (int i = 0; i < limit; i++) {
+                    String rf = rootFileNames.get(i);
+                    if (rf == null || rf.isBlank()) continue;
+                    String norm = java.text.Normalizer.normalize(rf.trim(), java.text.Normalizer.Form.NFC)
+                            .toLowerCase(Locale.ROOT);
+                    if (hasActiveFileByNorm(ownerUserId, parentFolderId, norm)
+                            || findActiveFolderIdByNorm(ownerUserId, parentFolderId, norm) != null) {
+                        rootFileConflicts.add(rf.trim());
+                    }
+                }
+            }
+            return new EnsureFolderBatchResult(null, List.of(), List.of(), List.of(), topConflicts, rootFileConflicts);
+        }
+
+        // Register or verify ownership of the authoritative upload batchId.
+        UUID batchId = requestedBatchId != null ? requestedBatchId : UUID.randomUUID();
+        Timestamp batchTs = Timestamp.from(nowMicros());
+        List<Map<String, Object>> existingBatch = jdbcTemplate.queryForList("""
+                SELECT owner_user_id, destination_folder_id, conflict_policy
+                FROM folder_upload_batches WHERE batch_id = ? FOR UPDATE
+                """, batchId);
+        if (existingBatch.isEmpty()) {
+            jdbcTemplate.update("""
+                    INSERT INTO folder_upload_batches (
+                        batch_id, owner_user_id, destination_folder_id, conflict_policy, created_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """, batchId, ownerUserId, parentFolderId, policy, batchTs);
+        } else {
+            UUID batchOwner = (UUID) existingBatch.get(0).get("owner_user_id");
+            if (!ownerUserId.equals(batchOwner)) {
+                throw FolderHierarchyService.folderNotFound();
+            }
+            policy = (String) existingBatch.get(0).get("conflict_policy");
+        }
+
+        // Preload previously resolved mappings from earlier chunks of this exact batchId.
+        Map<String, UUID> normPathToId = new HashMap<>();
+        Map<String, String> priorDisplayName = new HashMap<>();
+        Set<String> skippedNorms = new HashSet<>();
+        List<Map<String, Object>> priorRows = jdbcTemplate.queryForList("""
+                SELECT normalized_path, folder_id, display_name, was_skipped
+                FROM folder_upload_batch_folders
+                WHERE batch_id = ? AND owner_user_id = ?
+                """, batchId, ownerUserId);
+        for (Map<String, Object> pr : priorRows) {
+            String np = (String) pr.get("normalized_path");
+            boolean sk = Boolean.TRUE.equals(pr.get("was_skipped"));
+            if (sk) {
+                skippedNorms.add(np);
+            } else {
+                normPathToId.put(np, (UUID) pr.get("folder_id"));
+                priorDisplayName.put(np, (String) pr.get("display_name"));
+            }
+        }
+
+        List<EnsureFolderPathResult> mappings = new ArrayList<>(ordered.size());
+        List<String> skippedPaths = new ArrayList<>();
+        List<UUID> createdFolderIds = new ArrayList<>();
+        Set<String> requestedNorms = byNormalized.keySet();
+
+        int parentDepth = parentFolderId == null ? 0 : hierarchyService.getDepth(ownerUserId, parentFolderId);
+
+        for (ValidatedRelativePath vp : ordered) {
+            String normPath = vp.canonicalNormalizedPath();
+            String leafDisplay = vp.displaySegments().get(vp.depth() - 1);
+            String leafNorm = vp.normalizedSegments().get(vp.depth() - 1);
+
+            // Reuse prior mapping from this exact upload batchId (keeps KEEP_BOTH / MERGE / SKIP consistent >500 paths!).
+            if (skippedNorms.contains(normPath)) {
+                if (requestedNorms.contains(normPath)) {
+                    skippedPaths.add(vp.canonicalDisplayPath());
+                    mappings.add(new EnsureFolderPathResult(
+                            vp.canonicalDisplayPath(), null, leafDisplay, false, false, true, "PRIOR_BATCH_SKIPPED"));
+                }
+                continue;
+            }
+            if (normPathToId.containsKey(normPath)) {
+                if (requestedNorms.contains(normPath)) {
+                    mappings.add(new EnsureFolderPathResult(
+                            vp.canonicalDisplayPath(),
+                            normPathToId.get(normPath),
+                            priorDisplayName.getOrDefault(normPath, leafDisplay),
+                            false, true, false, null));
+                }
+                continue;
+            }
+
+            String parentNormPath = vp.depth() == 1
+                    ? null
+                    : String.join("/", vp.normalizedSegments().subList(0, vp.depth() - 1));
+
+            if (parentNormPath != null && skippedNorms.contains(parentNormPath)) {
+                skippedNorms.add(normPath);
+                recordBatchFolder(batchId, normPath, null, ownerUserId, leafDisplay, false, true, batchTs);
+                if (requestedNorms.contains(normPath)) {
+                    skippedPaths.add(vp.canonicalDisplayPath());
+                    mappings.add(new EnsureFolderPathResult(
+                            vp.canonicalDisplayPath(), null, leafDisplay, false, false, true, "PARENT_SKIPPED"));
+                }
+                continue;
+            }
+
+            UUID actualParentId = parentNormPath == null ? parentFolderId : normPathToId.get(parentNormPath);
+            if (parentDepth + vp.depth() > hierarchyService.getMaxDepth()) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "folder-depth-exceeded",
+                        "Maximum Folder Depth Exceeded",
+                        "Creating this folder exceeds the maximum depth of " + hierarchyService.getMaxDepth() + " levels.",
+                        "FOLDER_DEPTH_EXCEEDED");
+            }
+
+            hierarchyService.lockDirectory(ownerUserId, actualParentId);
+            UUID existingFolderId = findActiveFolderIdByNorm(ownerUserId, actualParentId, leafNorm);
+            boolean existingFileCollision = hasActiveFileByNorm(ownerUserId, actualParentId, leafNorm);
+
+            // Never overwrite an existing file with a folder!
+            if (existingFileCollision && existingFolderId == null) {
+                if ("SKIP".equals(policy)) {
+                    skippedNorms.add(normPath);
+                    recordBatchFolder(batchId, normPath, null, ownerUserId, leafDisplay, false, true, batchTs);
+                    if (requestedNorms.contains(normPath)) {
+                        skippedPaths.add(vp.canonicalDisplayPath());
+                        mappings.add(new EnsureFolderPathResult(
+                                vp.canonicalDisplayPath(), null, leafDisplay, false, false, true, "FILE_COLLISION"));
+                    }
+                    continue;
+                }
+                if ("KEEP_BOTH".equals(policy)) {
+                    String suffixed = resolveUniqueFolderNameInDir(ownerUserId, actualParentId, leafDisplay);
+                    UUID createdId = insertFolderRow(ownerUserId, actualParentId, suffixed);
+                    normPathToId.put(normPath, createdId);
+                    priorDisplayName.put(normPath, suffixed);
+                    createdFolderIds.add(createdId);
+                    recordBatchFolder(batchId, normPath, createdId, ownerUserId, suffixed, true, false, batchTs);
+                    if (requestedNorms.contains(normPath)) {
+                        mappings.add(new EnsureFolderPathResult(
+                                vp.canonicalDisplayPath(), createdId, suffixed, true, false, false, "FILE_COLLISION"));
+                    }
+                    continue;
+                }
+                throw nameConflict("A file with the name \"" + leafDisplay + "\" already exists here.");
+            }
+
+            if (existingFolderId != null) {
+                if ("SKIP".equals(policy)) {
+                    skippedNorms.add(normPath);
+                    recordBatchFolder(batchId, normPath, null, ownerUserId, leafDisplay, false, true, batchTs);
+                    if (requestedNorms.contains(normPath)) {
+                        skippedPaths.add(vp.canonicalDisplayPath());
+                        mappings.add(new EnsureFolderPathResult(
+                                vp.canonicalDisplayPath(), null, leafDisplay, false, false, true, "FOLDER_EXISTS"));
+                    }
+                    continue;
+                }
+                if ("KEEP_BOTH".equals(policy)) {
+                    String suffixed = resolveUniqueFolderNameInDir(ownerUserId, actualParentId, leafDisplay);
+                    UUID createdId = insertFolderRow(ownerUserId, actualParentId, suffixed);
+                    normPathToId.put(normPath, createdId);
+                    priorDisplayName.put(normPath, suffixed);
+                    createdFolderIds.add(createdId);
+                    recordBatchFolder(batchId, normPath, createdId, ownerUserId, suffixed, true, false, batchTs);
+                    if (requestedNorms.contains(normPath)) {
+                        mappings.add(new EnsureFolderPathResult(
+                                vp.canonicalDisplayPath(), createdId, suffixed, true, false, false, "FOLDER_EXISTS"));
+                    }
+                    continue;
+                }
+                // MERGE: reuse existing eligible ACTIVE folder without marking it created by this batch!
+                normPathToId.put(normPath, existingFolderId);
+                priorDisplayName.put(normPath, leafDisplay);
+                recordBatchFolder(batchId, normPath, existingFolderId, ownerUserId, leafDisplay, false, false, batchTs);
+                if (requestedNorms.contains(normPath)) {
+                    mappings.add(new EnsureFolderPathResult(
+                            vp.canonicalDisplayPath(), existingFolderId, leafDisplay, false, true, false, "FOLDER_EXISTS"));
+                }
+                continue;
+            }
+
+            UUID createdId = insertFolderRow(ownerUserId, actualParentId, leafDisplay);
+            normPathToId.put(normPath, createdId);
+            priorDisplayName.put(normPath, leafDisplay);
+            createdFolderIds.add(createdId);
+            recordBatchFolder(batchId, normPath, createdId, ownerUserId, leafDisplay, true, false, batchTs);
+            if (requestedNorms.contains(normPath)) {
+                mappings.add(new EnsureFolderPathResult(
+                        vp.canonicalDisplayPath(), createdId, leafDisplay, true, false, false, null));
+            }
+        }
+
+        return new EnsureFolderBatchResult(batchId, mappings, skippedPaths, createdFolderIds, List.of(), List.of());
+    }
+
+    private void recordBatchFolder(UUID batchId,
+                                   String normalizedPath,
+                                   UUID folderId,
+                                   UUID ownerUserId,
+                                   String displayName,
+                                   boolean wasCreated,
+                                   boolean wasSkipped,
+                                   Timestamp ts) {
+        jdbcTemplate.update("""
+                INSERT INTO folder_upload_batch_folders (
+                    batch_id, normalized_path, folder_id, owner_user_id, display_name,
+                    was_created, was_skipped, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (batch_id, normalized_path) DO NOTHING
+                """, batchId, normalizedPath, folderId, ownerUserId, displayName, wasCreated, wasSkipped, ts);
+    }
+
+    /**
+     * Authoritatively deletes empty directories created strictly by {@code batchId}.
+     * NEVER deletes:
+     * <ul>
+     *   <li>Pre-existing empty directories belonging to the same user (absent or {@code was_created=FALSE}).</li>
+     *   <li>Folders belonging to another user or another upload batch.</li>
+     *   <li>Folders concurrently renamed or modified ({@code lock_version > 0}).</li>
+     *   <li>Folders containing any child folder or file (active, deleted, or pending).</li>
+     * </ul>
+     */
+    @Transactional
+    public CleanupEmptyFoldersResult cleanupEmptyFolders(UUID ownerUserId, UUID batchId, List<UUID> optionalFilterIds) {
+        Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
+        if (batchId == null) {
+            throw invalidParam("batchId is required for safe empty-folder cleanup.");
+        }
+        List<UUID> ownedBatchCheck = jdbcTemplate.query(
+                "SELECT owner_user_id FROM folder_upload_batches WHERE batch_id = ? FOR UPDATE",
+                (rs, i) -> rs.getObject(1, UUID.class), batchId);
+        if (ownedBatchCheck.isEmpty() || !ownerUserId.equals(ownedBatchCheck.get(0))) {
+            return new CleanupEmptyFoldersResult(0, optionalFilterIds != null ? optionalFilterIds.size() : 0);
+        }
+
+        jdbcTemplate.update("""
+                UPDATE folder_upload_batches SET cancelled_at = COALESCE(cancelled_at, ?) WHERE batch_id = ?
+                """, Timestamp.from(nowMicros()), batchId);
+
+        // Fetch strictly folders genuinely CREATED by this exact batchId.
+        List<UUID> createdInBatch = jdbcTemplate.query("""
+                SELECT folder_id FROM folder_upload_batch_folders
+                WHERE batch_id = ? AND owner_user_id = ? AND was_created = TRUE AND folder_id IS NOT NULL
+                """, (rs, i) -> rs.getObject(1, UUID.class), batchId, ownerUserId);
+
+        Set<UUID> allowed = new HashSet<>(createdInBatch);
+        List<UUID> candidates;
+        int rejectedUnowned = 0;
+        if (optionalFilterIds != null && !optionalFilterIds.isEmpty()) {
+            candidates = new ArrayList<>();
+            for (UUID fid : new HashSet<>(optionalFilterIds)) {
+                if (allowed.contains(fid)) candidates.add(fid);
+                else rejectedUnowned++;
+            }
+        } else {
+            candidates = new ArrayList<>(allowed);
+        }
+
+        Map<UUID, Integer> depthMap = new HashMap<>();
+        for (UUID fid : candidates) {
+            depthMap.put(fid, hierarchyService.getDepthOrZero(ownerUserId, fid));
+        }
+        candidates.sort((a, b) -> Integer.compare(depthMap.getOrDefault(b, 0), depthMap.getOrDefault(a, 0)));
+
+        int deleted = 0;
+        int skipped = rejectedUnowned;
+        for (UUID fid : candidates) {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+                    SELECT parent_folder_id, folder_state, lock_version FROM folders
+                    WHERE folder_id = ? AND owner_user_id = ? FOR UPDATE
+                    """, fid, ownerUserId);
+            if (rows.isEmpty() || !"ACTIVE".equals(rows.get(0).get("folder_state"))) {
+                skipped++;
+                continue;
+            }
+            // Preserve folders concurrently renamed or otherwise modified after batch creation.
+            long lockVer = ((Number) rows.get(0).get("lock_version")).longValue();
+            if (lockVer > 0L) {
+                skipped++;
+                continue;
+            }
+            Integer childFolders = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM folders WHERE parent_folder_id = ? AND owner_user_id = ?",
+                    Integer.class, fid, ownerUserId);
+            Integer childFiles = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM files WHERE folder_id = ? AND owner_user_id = ?",
+                    Integer.class, fid, ownerUserId);
+            if ((childFolders != null && childFolders > 0) || (childFiles != null && childFiles > 0)) {
+                skipped++;
+                continue;
+            }
+            int n = jdbcTemplate.update(
+                    "DELETE FROM folders WHERE folder_id = ? AND owner_user_id = ? AND folder_state = 'ACTIVE' AND lock_version = 0",
+                    fid, ownerUserId);
+            if (n == 1) deleted++;
+            else skipped++;
+        }
+        return new CleanupEmptyFoldersResult(deleted, skipped);
+    }
+
+    private UUID insertFolderRow(UUID ownerUserId, UUID parentFolderId, String displayName) {
+        UUID folderId = UUID.randomUUID();
+        Timestamp ts = Timestamp.from(nowMicros());
+        jdbcTemplate.update("""
+                INSERT INTO folders (
+                    folder_id, owner_user_id, parent_folder_id, display_name, normalized_name,
+                    folder_state, lock_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?)
+                """, folderId, ownerUserId, parentFolderId, displayName, displayName.toLowerCase(Locale.ROOT), ts, ts);
+        return folderId;
+    }
+
+    private UUID findActiveFolderIdByNorm(UUID ownerUserId, UUID parentFolderId, String normalizedName) {
+        List<UUID> ids = parentFolderId == null
+                ? jdbcTemplate.query(
+                "SELECT folder_id FROM folders WHERE owner_user_id = ? AND parent_folder_id IS NULL AND folder_state = 'ACTIVE' AND normalized_name = ?",
+                (rs, i) -> rs.getObject(1, UUID.class), ownerUserId, normalizedName)
+                : jdbcTemplate.query(
+                "SELECT folder_id FROM folders WHERE owner_user_id = ? AND parent_folder_id = ? AND folder_state = 'ACTIVE' AND normalized_name = ?",
+                (rs, i) -> rs.getObject(1, UUID.class), ownerUserId, parentFolderId, normalizedName);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    private boolean hasActiveFileByNorm(UUID ownerUserId, UUID folderId, String normalizedName) {
+        Integer cnt = folderId == null
+                ? jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM files WHERE owner_user_id = ? AND folder_id IS NULL AND file_state = 'ACTIVE' AND LOWER(display_name) = ?",
+                Integer.class, ownerUserId, normalizedName)
+                : jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM files WHERE owner_user_id = ? AND folder_id = ? AND file_state = 'ACTIVE' AND LOWER(display_name) = ?",
+                Integer.class, ownerUserId, folderId, normalizedName);
+        return cnt != null && cnt > 0;
+    }
+
+    private String resolveUniqueFolderNameInDir(UUID ownerUserId, UUID parentFolderId, String baseDisplay) {
+        for (int i = 1; i <= MAX_SUFFIX_ATTEMPTS; i++) {
+            String candidate = FolderNameValidator.appendNumericSuffix(baseDisplay, i);
+            String norm = candidate.toLowerCase(Locale.ROOT);
+            if (findActiveFolderIdByNorm(ownerUserId, parentFolderId, norm) == null
+                    && !hasActiveFileByNorm(ownerUserId, parentFolderId, norm)) {
+                return candidate;
+            }
+        }
+        throw nameConflict("Could not resolve a unique folder name.");
     }
 
     @Transactional(readOnly = true)

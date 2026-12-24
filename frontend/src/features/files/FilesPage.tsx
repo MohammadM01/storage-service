@@ -101,6 +101,8 @@ const SAFE_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 
 interface AppOutletContext {
   openUploadDialog?: () => void;
+  openFolderPicker?: () => void;
+  handleDroppedDataTransfer?: (dt: DataTransfer, destId: string | null, destLabel: string) => void;
 }
 
 export function FilesPage() {
@@ -514,8 +516,14 @@ export function FilesPage() {
   };
 
   const handlePageDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
     setDragOverlay(false);
+    const destLabel = data?.currentFolder?.displayName ?? "My Files";
+    if (outletCtx?.handleDroppedDataTransfer) {
+      outletCtx.handleDroppedDataTransfer(e.dataTransfer, currentFolderId, destLabel);
+      return;
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       enqueueFiles(Array.from(e.dataTransfer.files), "KEEP_BOTH", currentFolderId);
     }
@@ -640,9 +648,9 @@ export function FilesPage() {
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-[2px]">
           <div className="rounded-xl border border-dashed border-primary bg-card px-10 py-8 text-center shadow-lg">
             <EmptyVaultIllustration className="mx-auto h-20 w-32" />
-            <p className="mt-3 text-base font-medium text-foreground">Drop files to upload</p>
+            <p className="mt-3 text-base font-medium text-foreground">Drop files or folders to upload</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Existing names receive a numeric suffix automatically
+              Nested directories are preserved and previewed before uploading
             </p>
           </div>
         </div>

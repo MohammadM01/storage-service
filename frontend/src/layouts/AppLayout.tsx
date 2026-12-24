@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import {
   Activity,
+  ChevronDown,
+  FileUp,
   FolderOpen,
+  FolderUp,
   Link2,
   LogOut,
   Menu,
@@ -33,14 +36,25 @@ import { useAuth } from "@/features/auth/AuthContext";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { QuotaCard } from "@/features/quota/QuotaCard";
 import { useUploads } from "@/features/uploads/UploadContext";
+import {
+  discoverFromDataTransfer,
+  discoverFromFileList,
+  type DirectoryDiscoveryResult,
+  type DiscoveryProgress,
+} from "@/features/uploads/folderDiscovery";
+import {
+  FolderUploadPreviewDialog,
+  type FolderUploadConfirmPlan,
+} from "@/features/uploads/FolderUploadPreviewDialog";
 import { UploadDialog } from "@/features/uploads/UploadDialog";
 import { UploadQueuePanel } from "@/features/uploads/UploadQueuePanel";
+import { toApiClientError } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const SIDEBAR_KEY = "obstrix-sidebar-collapsed";
 
 function getPageTitle(pathname: string): string {
-  if (pathname === "/") return "My Files";
+  if (pathname === "/" || pathname.startsWith("/folders/")) return "My Files";
   if (pathname.startsWith("/shares")) return "Sharing Links";
   if (pathname.startsWith("/activity")) return "My Activity";
   if (pathname.startsWith("/trash")) return "Recycle Bin";
@@ -335,11 +349,96 @@ function SidebarContent({
 
 export function AppLayout() {
   const { user } = useAuth();
+  const { enqueueFolderUpload } = useUploads();
   const location = useLocation();
   const navigate = useNavigate();
+  const folderMatch = useMatch("/folders/:folderId");
+  const currentFolderId = folderMatch?.params.folderId ?? null;
+  const isFilesRoute = location.pathname === "/" || location.pathname.startsWith("/folders/");
+
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<DiscoveryProgress | null>(null);
+  const [discovery, setDiscovery] = useState<DirectoryDiscoveryResult | null>(null);
+  const [destSnapshot, setDestSnapshot] = useState<{ id: string | null; label: string }>({
+    id: null,
+    label: "My Files",
+  });
+  const [folderSubmitting, setFolderSubmitting] = useState(false);
+
+  const startFolderScan = async (
+    runner: (onProgress: (p: DiscoveryProgress) => void, signal: AbortSignal) => Promise<DirectoryDiscoveryResult>,
+    destId: string | null,
+    destLabel: string
+  ) => {
+    scanAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    scanAbortRef.current = ctrl;
+    setDestSnapshot({ id: destId, label: destLabel });
+    setDiscovery(null);
+    setScanProgress(null);
+    setScanning(true);
+    setPreviewOpen(true);
+    try {
+      const result = await runner((p) => setScanProgress(p), ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      if (result.files.length === 0 && result.folderPaths.length === 0) {
+        setPreviewOpen(false);
+        toast.info("No files or folders were found to upload.");
+        return;
+      }
+      setDiscovery(result);
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        setPreviewOpen(false);
+        toast.info("Folder scan cancelled.");
+        return;
+      }
+      setPreviewOpen(false);
+      toast.error("Could not read selected folder contents.");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleFolderPicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const list = e.target.files;
+    if (!list || list.length === 0) return;
+    const filesCopy = Array.from(list);
+    e.target.value = "";
+    const label = currentFolderId ? "Current folder" : "My Files";
+    void startFolderScan(
+      (onProgress, signal) => discoverFromFileList(filesCopy, onProgress, signal),
+      currentFolderId,
+      label
+    );
+  };
+
+  const handleDroppedDataTransfer = (dt: DataTransfer, destId: string | null, destLabel: string) => {
+    void startFolderScan(
+      (onProgress, signal) => discoverFromDataTransfer(dt, onProgress, signal),
+      destId,
+      destLabel
+    );
+  };
+
+  const handleConfirmFolderUpload = async (plan: FolderUploadConfirmPlan) => {
+    setFolderSubmitting(true);
+    try {
+      await enqueueFolderUpload(plan);
+      setPreviewOpen(false);
+      setDiscovery(null);
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setFolderSubmitting(false);
+    }
+  };
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(SIDEBAR_KEY) === "1";
@@ -359,6 +458,20 @@ export function AppLayout() {
       return next;
     });
   };
+
+  useEffect(() => {
+    const preventNav = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventNav);
+    window.addEventListener("drop", preventNav);
+    return () => {
+      window.removeEventListener("dragover", preventNav);
+      window.removeEventListener("drop", preventNav);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -451,11 +564,26 @@ export function AppLayout() {
               </button>
             )}
 
-            {location.pathname === "/" && (
-              <Button size="sm" aria-label="Upload files" onClick={() => setUploadOpen(true)} className="h-8.5 gap-1.5 px-3.5 shadow-subtle">
-                <Upload className="h-3.5 w-3.5" strokeWidth={2} />
-                <span className="hidden sm:inline">Upload</span>
-              </Button>
+            {isFilesRoute && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" aria-label="Upload files or folder" className="h-8.5 gap-1.5 px-3 shadow-subtle">
+                    <Upload className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span className="hidden sm:inline">Upload</span>
+                    <ChevronDown className="h-3 w-3 opacity-80" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem onClick={() => setUploadOpen(true)}>
+                    <FileUp className="h-4 w-4 text-muted-foreground" />
+                    Upload files
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => folderInputRef.current?.click()}>
+                    <FolderUp className="h-4 w-4 text-muted-foreground" />
+                    Upload folder
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
 
             <NotificationBell />
@@ -474,11 +602,47 @@ export function AppLayout() {
         </header>
 
         <main className="flex-1 w-full px-4 py-6 sm:px-6 lg:px-8">
-          <Outlet context={{ openUploadDialog: () => setUploadOpen(true) }} />
+          <Outlet
+            context={{
+              openUploadDialog: () => setUploadOpen(true),
+              openFolderPicker: () => folderInputRef.current?.click(),
+              handleDroppedDataTransfer,
+            }}
+          />
         </main>
       </div>
 
+      {/* Hidden directory picker input (webkitdirectory fallback supported across modern browsers) */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        onChange={handleFolderPicked}
+        className="hidden"
+        aria-label="Select folder to upload"
+      />
+
       <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} />
+      <FolderUploadPreviewDialog
+        open={previewOpen}
+        scanning={scanning}
+        scanProgress={scanProgress}
+        discovery={discovery}
+        initialDestinationFolderId={destSnapshot.id}
+        initialDestinationLabel={destSnapshot.label}
+        submitting={folderSubmitting}
+        onCancelScan={() => {
+          scanAbortRef.current?.abort();
+          setScanning(false);
+          setPreviewOpen(false);
+        }}
+        onOpenChange={(next) => {
+          if (!next && scanning) scanAbortRef.current?.abort();
+          setPreviewOpen(next);
+        }}
+        onConfirm={handleConfirmFolderUpload}
+      />
       <UploadQueuePanel />
     </div>
   );

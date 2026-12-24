@@ -1,7 +1,9 @@
 package com.objectstorage.file;
 
 import com.objectstorage.common.exception.RateLimitExceededException;
+import com.objectstorage.file.FolderService.CleanupEmptyFoldersResult;
 import com.objectstorage.file.FolderService.DirectoryContentsPageDto;
+import com.objectstorage.file.FolderService.EnsureFolderBatchResult;
 import com.objectstorage.file.FolderService.FolderDto;
 import com.objectstorage.file.FolderService.FolderPermanentDeleteResponse;
 import com.objectstorage.file.FolderService.FolderPropertiesDto;
@@ -62,6 +64,54 @@ class FolderController {
             @Size(max = 255, message = "Folder name must not exceed 255 characters.")
             String name
     ) {
+    }
+
+    record EnsureFolderBatchRequest(
+            UUID batchId,
+            UUID parentFolderId,
+            List<String> paths,
+            List<String> rootFileNames,
+            String conflictPolicy,
+            Boolean checkConflictsOnly
+    ) {
+    }
+
+    record CleanupEmptyFoldersRequest(UUID batchId, List<UUID> folderIds) {
+    }
+
+    @PostMapping("/ensure-batch")
+    ResponseEntity<EnsureFolderBatchResult> ensureFolderBatch(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestBody EnsureFolderBatchRequest request) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "folder:write:user:" + principal.userId(), 60, Duration.ofMinutes(1));
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
+        EnsureFolderBatchResult result = folderService.ensureFolderPaths(
+                principal.userId(),
+                request.batchId(),
+                request.parentFolderId(),
+                request.paths(),
+                request.rootFileNames(),
+                request.conflictPolicy(),
+                Boolean.TRUE.equals(request.checkConflictsOnly()));
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/cleanup-empty")
+    ResponseEntity<CleanupEmptyFoldersResult> cleanupEmptyFolders(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestBody CleanupEmptyFoldersRequest request) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        var limit = rateLimiter.tryConsumeTokenBucket(
+                "folder:write:user:" + principal.userId(), 60, Duration.ofMinutes(1));
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
+        return ResponseEntity.ok(
+                folderService.cleanupEmptyFolders(principal.userId(), request.batchId(), request.folderIds()));
     }
 
     @GetMapping("/tree")

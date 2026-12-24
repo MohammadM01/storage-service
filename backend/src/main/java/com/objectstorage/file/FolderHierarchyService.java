@@ -124,6 +124,24 @@ public class FolderHierarchyService {
         }
     }
 
+    public int getDepth(UUID ownerUserId, UUID folderId) {
+        if (folderId == null) {
+            return 0;
+        }
+        List<AncestorRow> ancestors = queryAncestors(ownerUserId, folderId);
+        if (ancestors.isEmpty()) {
+            throw folderNotFound();
+        }
+        return ancestors.size();
+    }
+
+    public int getDepthOrZero(UUID ownerUserId, UUID folderId) {
+        if (folderId == null) {
+            return 0;
+        }
+        return queryAncestors(ownerUserId, folderId).size();
+    }
+
     /**
      * Returns true when {@code folderId} is null (virtual root) or the folder and all of its
      * ancestors are owned by {@code ownerUserId} and in {@code ACTIVE} state.
