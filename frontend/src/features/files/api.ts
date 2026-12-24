@@ -35,8 +35,13 @@ export async function listFiles(params: ListFilesParams): Promise<FilePage> {
   return res.data;
 }
 
-export async function fetchFileMetadata(fileId: string): Promise<FileMetadataWithEtag> {
-  const res = await apiClient.get<FileMetadata>(`/api/v1/files/${fileId}`);
+export async function fetchFileMetadata(
+  fileId: string,
+  options?: { recordAccess?: boolean }
+): Promise<FileMetadataWithEtag> {
+  const res = await apiClient.get<FileMetadata>(`/api/v1/files/${fileId}`, {
+    params: options?.recordAccess ? { recordAccess: true } : undefined,
+  });
   const rawEtag = res.headers["etag"];
   return {
     metadata: res.data,

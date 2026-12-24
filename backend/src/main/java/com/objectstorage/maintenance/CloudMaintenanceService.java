@@ -10,6 +10,7 @@ import com.objectstorage.identity.MfaService;
 import com.objectstorage.identity.PasswordResetService;
 import com.objectstorage.identity.PostgresRateLimiter;
 import com.objectstorage.identity.UserSessionService;
+import com.objectstorage.navigation.NavigationService;
 import com.objectstorage.security.SecurityEventService;
 import com.objectstorage.upload.MultipartExpiryWorker;
 import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
@@ -42,6 +43,7 @@ public class CloudMaintenanceService {
     private final UserSessionService userSessionService;
     private final ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider;
     private final SecurityEventService securityEventService;
+    private final NavigationService navigationService;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
 
@@ -56,6 +58,7 @@ public class CloudMaintenanceService {
                             UserSessionService userSessionService,
                             ObjectProvider<PostgresRateLimiter> postgresRateLimiterProvider,
                             SecurityEventService securityEventService,
+                            NavigationService navigationService,
                             JdbcTemplate jdbcTemplate,
                             Clock clock) {
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
@@ -69,6 +72,7 @@ public class CloudMaintenanceService {
         this.userSessionService = Objects.requireNonNull(userSessionService);
         this.postgresRateLimiterProvider = Objects.requireNonNull(postgresRateLimiterProvider);
         this.securityEventService = Objects.requireNonNull(securityEventService);
+        this.navigationService = Objects.requireNonNull(navigationService);
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
         this.clock = Objects.requireNonNull(clock);
     }
@@ -89,7 +93,8 @@ public class CloudMaintenanceService {
             int securityEmailsSent,
             int expiredSecurityRecordsDeleted,
             int accountsPurged,
-            BulkRunSummary bulkOperations
+            BulkRunSummary bulkOperations,
+            int expiredRecentAccessDeleted
     ) {
     }
 
@@ -116,6 +121,7 @@ public class CloudMaintenanceService {
         }
         var outboxSummary = securityEventService.processOutboxBatch();
         var secCleanup = securityEventService.cleanupExpiredRecordsBatch();
+        int expiredRecentDeleted = navigationService.cleanupExpiredRecentAccessBatch();
         return new MaintenanceReport(
                 now, verifications, expiry, trashTransitioned, cleanup,
                 sessionsDeleted, verificationTokensDeleted, passwordResetTokensDeleted,
@@ -123,6 +129,7 @@ public class CloudMaintenanceService {
                 rateLimitDeleted, outboxSummary.sent(),
                 secCleanup.deletedEvents() + secCleanup.deletedNotifications() + secCleanup.deletedOutbox(),
                 purgeSummary.accountsPurged(),
-                bulkSummary);
+                bulkSummary,
+                expiredRecentDeleted);
     }
 }

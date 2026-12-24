@@ -852,6 +852,13 @@ public class FileLifecycleService {
         } catch (ObjectOptimisticLockingFailureException ex) {
             throw preconditionFailed();
         }
+        // Remove personal navigation metadata cleanly when entering irreversible permanent purge.
+        jdbcTemplate.update(
+                "DELETE FROM user_stars WHERE user_id = ? AND item_type = 'FILE' AND item_id = ?",
+                ownerUserId, fileId);
+        jdbcTemplate.update(
+                "DELETE FROM user_recent_files WHERE user_id = ? AND file_id = ?",
+                ownerUserId, fileId);
 
         revokeShareLinksForFile(ownerUserId, fileId, now);
 

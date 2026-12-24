@@ -25,6 +25,8 @@ import { FileClipboardProvider } from "@/features/files/FileClipboardContext";
 import { FilesPage } from "@/features/files/FilesPage";
 import { OperationProgressProvider } from "@/features/files/OperationProgressContext";
 import { TrashPage } from "@/features/files/TrashPage";
+import { RecentPage } from "@/features/navigation/RecentPage";
+import { StarredPage } from "@/features/navigation/StarredPage";
 import { NotificationsPage } from "@/features/notifications/NotificationsPage";
 import { SharesPage } from "@/features/shares/SharesPage";
 import { UploadProvider } from "@/features/uploads/UploadContext";
@@ -101,6 +103,8 @@ export default function App() {
                     <Route element={<AppLayout />}>
                       <Route index element={<FilesPage />} />
                       <Route path="/folders/:folderId" element={<FilesPage />} />
+                      <Route path="/recent" element={<RecentPage />} />
+                      <Route path="/starred" element={<StarredPage />} />
                       <Route path="/shares" element={<SharesPage />} />
                       <Route path="/activity" element={<ActivityPage />} />
                       <Route path="/trash" element={<TrashPage />} />

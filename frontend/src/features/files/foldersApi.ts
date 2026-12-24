@@ -41,6 +41,8 @@ export interface DirectoryEntry {
   versionCount: number | null;
   lockVersion: number;
   updatedAt: string;
+  starred?: boolean;
+  pinned?: boolean;
 }
 
 export interface DirectoryContentsPage {

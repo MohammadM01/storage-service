@@ -34,7 +34,7 @@ export function FileDetailsDrawer({
 }: FileDetailsDrawerProps) {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["files", "detail", file?.fileId],
-    queryFn: () => fetchFileMetadata(file!.fileId),
+    queryFn: () => fetchFileMetadata(file!.fileId, { recordAccess: true }),
     enabled: open && Boolean(file?.fileId),
   });
 

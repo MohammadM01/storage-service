@@ -100,7 +100,9 @@ public class FolderService {
             String contentType,
             Integer versionCount,
             long lockVersion,
-            Instant updatedAt
+            Instant updatedAt,
+            boolean starred,
+            boolean pinned
     ) {
     }
 
@@ -867,6 +869,14 @@ public class FolderService {
                            NULL::INTEGER AS version_count,
                            f.lock_version AS lock_version,
                            f.updated_at AS updated_at,
+                           EXISTS (
+                               SELECT 1 FROM user_stars us
+                               WHERE us.user_id = f.owner_user_id AND us.item_type = 'FOLDER' AND us.item_id = f.folder_id
+                           ) AS starred,
+                           EXISTS (
+                               SELECT 1 FROM user_pinned_folders up
+                               WHERE up.user_id = f.owner_user_id AND up.folder_id = f.folder_id
+                           ) AS pinned,
                            0 AS type_rank
                     FROM folders f
                     WHERE f.owner_user_id = ? AND f.folder_state = 'ACTIVE' AND %s %s
@@ -882,6 +892,11 @@ public class FolderService {
                               AND fv2.version_state IN ('ACTIVE', 'SUPERSEDED')) AS version_count,
                            fi.lock_version AS lock_version,
                            fi.updated_at AS updated_at,
+                           EXISTS (
+                               SELECT 1 FROM user_stars us
+                               WHERE us.user_id = fi.owner_user_id AND us.item_type = 'FILE' AND us.item_id = fi.file_id
+                           ) AS starred,
+                           FALSE AS pinned,
                            1 AS type_rank
                     FROM files fi
                     LEFT JOIN file_versions av
@@ -906,7 +921,9 @@ public class FolderService {
                 rs.getString("content_type"),
                 rs.getObject("version_count") != null ? rs.getInt("version_count") : null,
                 rs.getLong("lock_version"),
-                rs.getTimestamp("updated_at").toInstant()), params.toArray());
+                rs.getTimestamp("updated_at").toInstant(),
+                rs.getBoolean("starred"),
+                rs.getBoolean("pinned")), params.toArray());
 
         return new DirectoryContentsPageDto(currentFolder, breadcrumbs, items, page, size, total, totalPages);
     }
@@ -1201,6 +1218,12 @@ public class FolderService {
                         UPDATE files SET file_state = 'PENDING_PURGE', lock_version = lock_version + 1,
                         updated_at = GREATEST(updated_at, ?) WHERE file_id = ? AND owner_user_id = ?
                         """, ts, fileId, ownerUserId);
+                jdbcTemplate.update(
+                        "DELETE FROM user_stars WHERE user_id = ? AND item_type = 'FILE' AND item_id = ?",
+                        ownerUserId, fileId);
+                jdbcTemplate.update(
+                        "DELETE FROM user_recent_files WHERE user_id = ? AND file_id = ?",
+                        ownerUserId, fileId);
 
                 List<Map<String, Object>> versions = jdbcTemplate.queryForList("""
                         SELECT version_id, version_state, size_bytes FROM file_versions
@@ -1235,12 +1258,19 @@ public class FolderService {
                 }
             }
 
-            // Transition folder subtree to PENDING_PURGE so it disappears cleanly from trash & listings.
+            // Transition folder subtree to PENDING_PURGE so it disappears cleanly from trash & listings,
+            // and remove personal navigation references (stars/pins) so they cannot linger past deletion.
             for (UUID fid : allFolders) {
                 jdbcTemplate.update("""
                         UPDATE folders SET folder_state = 'PENDING_PURGE', lock_version = lock_version + 1,
                         updated_at = GREATEST(updated_at, ?) WHERE folder_id = ? AND owner_user_id = ?
                         """, ts, fid, ownerUserId);
+                jdbcTemplate.update(
+                        "DELETE FROM user_stars WHERE user_id = ? AND item_type = 'FOLDER' AND item_id = ?",
+                        ownerUserId, fid);
+                jdbcTemplate.update(
+                        "DELETE FROM user_pinned_folders WHERE user_id = ? AND folder_id = ?",
+                        ownerUserId, fid);
             }
         }
 

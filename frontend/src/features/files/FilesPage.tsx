@@ -19,8 +19,10 @@ import {
   Loader2,
   MoreHorizontal,
   Pencil,
+  Pin,
   Scissors,
   Search,
+  Star,
   Trash2,
   UploadCloud,
   X,
@@ -46,6 +48,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ACTIVITY_QUERY_KEY } from "@/features/activity/api";
+import {
+  bulkSetStar,
+  NAVIGATION_QUERY_KEY,
+  pinFolder,
+  starItem,
+  unpinFolder,
+  unstarItem,
+} from "@/features/navigation/api";
+import { QuickAccessSection } from "@/features/navigation/QuickAccessSection";
 import { QUOTA_QUERY_KEY } from "@/features/quota/api";
 import { ShareDialog, type ShareTarget } from "@/features/shares/ShareDialog";
 import { useUploads } from "@/features/uploads/UploadContext";
@@ -209,7 +220,70 @@ export function FilesPage() {
       queryClient.invalidateQueries({ queryKey: TRASH_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ACTIVITY_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: NAVIGATION_QUERY_KEY }),
     ]);
+  };
+
+  const handleToggleStar = async (entry: DirectoryEntry) => {
+    const qKey = [...FOLDERS_QUERY_KEY, "contents", currentFolderId, { page, size: PAGE_SIZE, sort, q: debouncedQuery }];
+    const prev = queryClient.getQueryData(qKey);
+    const nextStarred = !entry.starred;
+    // Optimistic update with rollback on failure
+    queryClient.setQueryData(qKey, (old: typeof data) =>
+      old
+        ? {
+            ...old,
+            items: old.items.map((it) =>
+              it.entryType === entry.entryType && it.id === entry.id
+                ? { ...it, starred: nextStarred }
+                : it
+            ),
+          }
+        : old
+    );
+    try {
+      if (nextStarred) await starItem(entry.entryType, entry.id);
+      else await unstarItem(entry.entryType, entry.id);
+      await queryClient.invalidateQueries({ queryKey: NAVIGATION_QUERY_KEY });
+    } catch (err) {
+      queryClient.setQueryData(qKey, prev);
+      toast.error(toApiClientError(err).message);
+    }
+  };
+
+  const handleTogglePin = async (entry: DirectoryEntry) => {
+    if (entry.entryType !== "FOLDER") return;
+    try {
+      if (entry.pinned) {
+        await unpinFolder(entry.id);
+        toast.success(`Unpinned "${entry.displayName}"`);
+      } else {
+        await pinFolder(entry.id);
+        toast.success(`Pinned "${entry.displayName}"`);
+      }
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    }
+  };
+
+  const handleBulkStar = async (action: "STAR" | "UNSTAR") => {
+    if (selectedEntries.length === 0) return;
+    setOpBusy(true);
+    try {
+      const payload = selectedEntries.map((e) => ({ itemType: e.entryType, itemId: e.id }));
+      const res = await bulkSetStar(action, payload);
+      toast.success(
+        action === "STAR"
+          ? `Starred ${res.updatedCount} item${res.updatedCount === 1 ? "" : "s"}`
+          : `Unstarred ${res.updatedCount} item${res.updatedCount === 1 ? "" : "s"}`
+      );
+      await refreshDirectory();
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    } finally {
+      setOpBusy(false);
+    }
   };
 
   const entryKey = (entryType: "FILE" | "FOLDER", id: string) => `${entryType}:${id}`;
@@ -815,6 +889,9 @@ export function FilesPage() {
         </div>
       </div>
 
+      {/* Quick Access (root only, non-cluttering for nested folders) */}
+      {!currentFolderId && !debouncedQuery && <QuickAccessSection />}
+
       {/* Contextual selection toolbar */}
       {selectedEntries.length > 0 && (
         <div
@@ -892,6 +969,27 @@ export function FilesPage() {
                 Rename
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs"
+              disabled={opBusy}
+              onClick={() => void handleBulkStar("STAR")}
+            >
+              <Star className="h-3.5 w-3.5" />
+              Star
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7.5 gap-1 px-2.5 text-xs"
+              disabled={opBusy}
+              onClick={() => void handleBulkStar("UNSTAR")}
+            >
+              Unstar
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1079,7 +1177,23 @@ export function FilesPage() {
                           {formatRelativeDate(entry.updatedAt)}
                         </td>
                         <td className="px-4 py-2.5 text-right">
-                          <DropdownMenu>
+                          <div className="inline-flex items-center justify-end gap-0.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={entry.starred ? `Unstar folder ${entry.displayName}` : `Star folder ${entry.displayName}`}
+                              onClick={() => void handleToggleStar(entry)}
+                              className="h-7 w-7"
+                            >
+                              <Star
+                                className={cn(
+                                  "h-3.5 w-3.5",
+                                  entry.starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground opacity-60 group-hover:opacity-100"
+                                )}
+                              />
+                            </Button>
+                            <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button
                                 type="button"
@@ -1095,6 +1209,14 @@ export function FilesPage() {
                               <DropdownMenuItem onClick={() => navigate(`/folders/${entry.id}`)}>
                                 <FolderOpen className="h-4 w-4" />
                                 Open
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => void handleTogglePin(entry)}>
+                                <Pin className="h-4 w-4" />
+                                {entry.pinned ? "Unpin from sidebar" : "Pin to sidebar"}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => void handleToggleStar(entry)}>
+                                <Star className={cn("h-4 w-4", entry.starred && "fill-amber-400 text-amber-400")} />
+                                {entry.starred ? "Remove star" : "Add star"}
                               </DropdownMenuItem>
                               <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
                                 <Info className="h-4 w-4" />
@@ -1140,6 +1262,7 @@ export function FilesPage() {
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1203,7 +1326,23 @@ export function FilesPage() {
                         {formatRelativeDate(file.updatedAt)}
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        <FileActionsMenu
+                        <div className="inline-flex items-center justify-end gap-0.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={entry.starred ? `Unstar file ${file.displayName}` : `Star file ${file.displayName}`}
+                            onClick={() => void handleToggleStar(entry)}
+                            className="h-7 w-7"
+                          >
+                            <Star
+                              className={cn(
+                                "h-3.5 w-3.5",
+                                entry.starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground opacity-60 group-hover:opacity-100"
+                              )}
+                            />
+                          </Button>
+                          <FileActionsMenu
                           file={file}
                           onDetails={() => handleOpenDetails(file)}
                           onVersions={() => handleOpenVersions(file)}
@@ -1221,6 +1360,7 @@ export function FilesPage() {
                           onDownload={() => void handleDownload(file)}
                           onDelete={() => handleRequestDelete(file)}
                         />
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1292,13 +1432,35 @@ export function FilesPage() {
                         Folder · {formatRelativeDate(entry.updatedAt)}
                       </p>
                     </button>
-                    <DropdownMenu>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={entry.starred ? `Unstar folder ${entry.displayName}` : `Star folder ${entry.displayName}`}
+                        onClick={() => void handleToggleStar(entry)}
+                        className="h-7 w-7"
+                      >
+                        <Star
+                          className={cn(
+                            "h-3.5 w-3.5",
+                            entry.starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground"
+                          )}
+                        />
+                      </Button>
+                      <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button type="button" variant="ghost" size="icon-sm" className="h-7 w-7 text-muted-foreground">
                           <MoreHorizontal className="h-4 w-4" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-48">
+                        <DropdownMenuItem onClick={() => void handleTogglePin(entry)}>
+                          <Pin className="h-4 w-4" /> {entry.pinned ? "Unpin from sidebar" : "Pin to sidebar"}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => void handleToggleStar(entry)}>
+                          <Star className={cn("h-4 w-4", entry.starred && "fill-amber-400 text-amber-400")} /> {entry.starred ? "Remove star" : "Add star"}
+                        </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
                           <Info className="h-4 w-4" /> Properties
                         </DropdownMenuItem>
@@ -1325,6 +1487,7 @@ export function FilesPage() {
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    </div>
                   </div>
                 </div>
               );
@@ -1383,7 +1546,23 @@ export function FilesPage() {
                       {formatBytes(file.sizeBytes)} · {formatRelativeDate(file.updatedAt)}
                     </p>
                   </button>
-                  <FileActionsMenu
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={entry.starred ? `Unstar file ${file.displayName}` : `Star file ${file.displayName}`}
+                      onClick={() => void handleToggleStar(entry)}
+                      className="h-7 w-7"
+                    >
+                      <Star
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          entry.starred ? "fill-amber-400 text-amber-400" : "text-muted-foreground"
+                        )}
+                      />
+                    </Button>
+                    <FileActionsMenu
                     file={file}
                     onDetails={() => handleOpenDetails(file)}
                     onVersions={() => handleOpenVersions(file)}
@@ -1401,6 +1580,7 @@ export function FilesPage() {
                     onDownload={() => void handleDownload(file)}
                     onDelete={() => handleRequestDelete(file)}
                   />
+                  </div>
                 </div>
               </div>
             );

@@ -541,3 +541,21 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/folders/ensure-batch` | Session *(CSRF)* | Idempotent parent-first batch directory creation & preflight conflict detection (`checkConflictsOnly=true`, max `500` paths/batch, `MERGE`/`KEEP_BOTH`/`SKIP`). Accepts optional `batchId` (generated if omitted, returned in response) so `>500`-path multi-batch uploads share consistent conflict resolution and record authoritative provenance (`V25`). Validates every segment via `RelativePathValidator` (rejects absolute, drive-letter, UNC, `\`, `..`, `.`, null/control chars, depth `> 50`). Never overwrites existing files with folders. |
 | `POST` | `/api/v1/folders/cleanup-empty` | Session *(CSRF)* | Deepest-first safe removal of empty directories created strictly by the caller's upload `batchId` (required, `V25`). Optional `folderIds` narrows within that batch only. Never deletes pre-existing empty folders, folders from other batches/accounts, concurrently modified folders (`lock_version > 0`), or folders containing any child folders or files. |
+
+### Personalised Navigation (`NavigationController` - `14` new endpoints, Phase 15)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/starred` | Session | Paginated starred items (`type=ALL/FILE/FOLDER`, `q`, `sort`, `page`, `size`). Only caller-owned active, non-trashed-ancestor, scan-`CLEAN` items returned. |
+| `PUT` | `/api/v1/starred/{itemType}/{itemId}` | Session *(CSRF)* | Idempotent star (`FILE`/`FOLDER`, `120/min`). Validates active ownership; never grants access. |
+| `DELETE` | `/api/v1/starred/{itemType}/{itemId}` | Session *(CSRF)* | Idempotent unstar (`120/min`). |
+| `POST` | `/api/v1/starred/bulk` | Session *(CSRF)* | Bulk `STAR`/`UNSTAR` up to `200` items (`30/min`). Skips duplicates and inaccessible IDs safely. |
+| `GET` | `/api/v1/recent` | Session | Paginated latest meaningful access per file within `90d` retention (`max 500`/user) plus tracking state. |
+| `DELETE` | `/api/v1/recent/{fileId}` | Session *(CSRF)* | Remove single file from personal Recent list (`60/min`). |
+| `DELETE` | `/api/v1/recent` | Session *(CSRF)* | Clear caller's personal Recent history (`15/min`). Never clears security or admin audit logs. |
+| `GET` | `/api/v1/preferences/navigation` | Session | Get `recentTrackingEnabled`, `quickAccessVisible`, `quickAccessCollapsed`, and configured limits. |
+| `PATCH` | `/api/v1/preferences/navigation` | Session *(CSRF)* | Update navigation preferences (`60/min`). |
+| `GET` | `/api/v1/pinned-folders` | Session | Ordered active pinned folders (max `10`, live renamed names, trashed ancestors hidden). |
+| `PUT` | `/api/v1/pinned-folders/{folderId}` | Session *(CSRF)* | Idempotent pin under per-user advisory lock enforcing max `10` (`409 PIN_LIMIT_EXCEEDED`, `60/min`). |
+| `DELETE` | `/api/v1/pinned-folders/{folderId}` | Session *(CSRF)* | Idempotent unpin (`60/min`). |
+| `PUT` | `/api/v1/pinned-folders/order` | Session *(CSRF)* | Atomically persist manual pinned folder order (`60/min`). |
+| `GET` | `/api/v1/quick-access` | Session | Bounded root Quick Access snapshot (`preferences`, `pinnedFolders`, up to `6` `recentFiles`, up to `6` `recentlyModifiedFiles`). |

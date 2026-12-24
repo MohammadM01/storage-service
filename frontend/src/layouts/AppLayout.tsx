@@ -2,8 +2,12 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
+  Clock,
   FileUp,
+  Folder,
   FolderOpen,
   FolderUp,
   Link2,
@@ -11,12 +15,15 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   Search,
   Shield,
   ShieldCheck,
+  Star,
   Trash2,
   Upload,
   UploadCloud,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -30,9 +37,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ADMIN_QUERY_KEY, fetchAdminPendingCount } from "@/features/admin/api";
 import { useAuth } from "@/features/auth/AuthContext";
+import {
+  listPinnedFolders,
+  NAVIGATION_QUERY_KEY,
+  PINNED_QUERY_KEY,
+  reorderPinnedFolders,
+  unpinFolder,
+} from "@/features/navigation/api";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { QuotaCard } from "@/features/quota/QuotaCard";
 import { useUploads } from "@/features/uploads/UploadContext";
@@ -55,6 +69,8 @@ const SIDEBAR_KEY = "obstrix-sidebar-collapsed";
 
 function getPageTitle(pathname: string): string {
   if (pathname === "/" || pathname.startsWith("/folders/")) return "My Files";
+  if (pathname.startsWith("/recent")) return "Recent";
+  if (pathname.startsWith("/starred")) return "Starred";
   if (pathname.startsWith("/shares")) return "Sharing Links";
   if (pathname.startsWith("/activity")) return "My Activity";
   if (pathname.startsWith("/trash")) return "Recycle Bin";
@@ -80,8 +96,52 @@ function SidebarContent({
   onNavigate?: () => void;
 }) {
   const { user, logout } = useAuth();
+  const queryClient = useQueryClient();
   const { hasActiveUploads, items, resumableSessions, setDrawerOpen } = useUploads();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [dragPinId, setDragPinId] = useState<string | null>(null);
+
+  const canUseStorage = Boolean(
+    user?.userId && user?.emailVerified && user?.approvalStatus === "APPROVED"
+  );
+  const { data: pinnedFolders = [] } = useQuery({
+    queryKey: PINNED_QUERY_KEY,
+    queryFn: listPinnedFolders,
+    enabled: canUseStorage,
+    refetchOnWindowFocus: true,
+    staleTime: 15_000,
+  });
+
+  const handleReorderPins = async (nextIds: string[]) => {
+    try {
+      await reorderPinnedFolders(nextIds);
+      await queryClient.invalidateQueries({ queryKey: NAVIGATION_QUERY_KEY });
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    }
+  };
+
+  const handleMovePin = async (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= pinnedFolders.length) return;
+    const ids = pinnedFolders.map((p) => p.folderId);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(target, 0, moved);
+    await handleReorderPins(ids);
+  };
+
+  const handleUnpin = async (folderId: string, name: string) => {
+    try {
+      await unpinFolder(folderId);
+      toast.success(`Unpinned "${name}"`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: NAVIGATION_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: ["folders"] }),
+      ]);
+    } catch (err) {
+      toast.error(toApiClientError(err).message);
+    }
+  };
 
   const { data: pendingData } = useQuery({
     queryKey: [...ADMIN_QUERY_KEY, "pending-count"],
@@ -157,6 +217,28 @@ function SidebarContent({
               </>
             )}
           </NavLink>
+          <NavLink to="/recent" onClick={onNavigate} className={navClass} title="Recent">
+            {({ isActive }) => (
+              <>
+                {isActive && !collapsed && (
+                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
+                )}
+                <Clock className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
+                {!collapsed && <span>Recent</span>}
+              </>
+            )}
+          </NavLink>
+          <NavLink to="/starred" onClick={onNavigate} className={navClass} title="Starred">
+            {({ isActive }) => (
+              <>
+                {isActive && !collapsed && (
+                  <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-brand-rose" />
+                )}
+                <Star className={cn("h-4 w-4 shrink-0", isActive ? "text-sidebar-foreground" : "text-brand-rose")} strokeWidth={1.75} />
+                {!collapsed && <span>Starred</span>}
+              </>
+            )}
+          </NavLink>
           <NavLink to="/activity" onClick={onNavigate} className={navClass} title="My Activity">
             {({ isActive }) => (
               <>
@@ -196,6 +278,87 @@ function SidebarContent({
             </button>
           )}
         </div>
+
+        {!collapsed && (
+          <div className="space-y-1" aria-label="Pinned folders">
+            <p className="flex items-center gap-1.5 px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-sidebar-muted/75">
+              <Pin className="h-3 w-3" />
+              Pinned Folders
+            </p>
+            {pinnedFolders.length === 0 ? (
+              <p className="px-3 py-1 text-[11px] text-sidebar-muted/70">No pinned folders</p>
+            ) : (
+              <ul className="space-y-0.5">
+                {pinnedFolders.map((pf, idx) => (
+                  <li
+                    key={pf.folderId}
+                    draggable
+                    onDragStart={() => setDragPinId(pf.folderId)}
+                    onDragEnd={() => setDragPinId(null)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (!dragPinId || dragPinId === pf.folderId) return;
+                      const ids = pinnedFolders.map((p) => p.folderId);
+                      const from = ids.indexOf(dragPinId);
+                      const to = ids.indexOf(pf.folderId);
+                      if (from < 0 || to < 0) return;
+                      const [moved] = ids.splice(from, 1);
+                      ids.splice(to, 0, moved);
+                      setDragPinId(null);
+                      void handleReorderPins(ids);
+                    }}
+                    className={cn(
+                      "group/pin flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] transition-colors hover:bg-sidebar-hover",
+                      dragPinId === pf.folderId && "opacity-50"
+                    )}
+                  >
+                    <NavLink
+                      to={`/folders/${pf.folderId}`}
+                      onClick={onNavigate}
+                      className={({ isActive }) =>
+                        cn(
+                          "flex min-w-0 flex-1 items-center gap-2 py-0.5",
+                          isActive ? "text-sidebar-foreground font-medium" : "text-sidebar-muted hover:text-sidebar-foreground"
+                        )
+                      }
+                    >
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-brand-rose" />
+                      <span className="truncate">{pf.displayName}</span>
+                    </NavLink>
+                    <div className="hidden group-hover/pin:flex focus-within:flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label={`Move ${pf.displayName} up`}
+                        disabled={idx === 0}
+                        onClick={() => void handleMovePin(idx, -1)}
+                        className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${pf.displayName} down`}
+                        disabled={idx === pinnedFolders.length - 1}
+                        onClick={() => void handleMovePin(idx, 1)}
+                        className="rounded p-0.5 text-sidebar-muted hover:text-sidebar-foreground disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Unpin ${pf.displayName}`}
+                        onClick={() => void handleUnpin(pf.folderId, pf.displayName)}
+                        className="rounded p-0.5 text-sidebar-muted hover:text-destructive cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1">
           {!collapsed && (

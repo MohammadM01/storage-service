@@ -13,6 +13,8 @@ const ROUTE_TITLES: Record<string, string> = {
   "/verify-email": "Verify Email · OBSTRIX",
   "/pending-approval": "Pending Approval · OBSTRIX",
   "/": "My Files · OBSTRIX",
+  "/recent": "Recent · OBSTRIX",
+  "/starred": "Starred · OBSTRIX",
   "/activity": "Activity · OBSTRIX",
   "/shares": "Shared Links · OBSTRIX",
   "/trash": "Recycle Bin · OBSTRIX",

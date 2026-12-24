@@ -9,6 +9,8 @@ import com.objectstorage.file.FileLifecycleService.FileMetadataDto;
 import com.objectstorage.file.FileLifecycleService.FilePageDto;
 import com.objectstorage.identity.AuthService;
 import com.objectstorage.identity.AuthenticatedUser;
+import com.objectstorage.navigation.NavigationService;
+import com.objectstorage.navigation.NavigationService.AccessSource;
 import com.objectstorage.storage.ObjectStoragePort;
 import com.objectstorage.storage.ObjectStreamHandle;
 import com.objectstorage.storage.StorageProperties;
@@ -59,19 +61,22 @@ class FileController {
     private final ObjectProvider<ObjectStoragePort> storagePortProvider;
     private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
+    private final ObjectProvider<NavigationService> navigationServiceProvider;
 
     FileController(FileLifecycleService fileLifecycleService,
                    AuthService authService,
                    ActivityService activityService,
                    ObjectProvider<ObjectStoragePort> storagePortProvider,
                    ObjectProvider<StorageUrlSigner> urlSignerProvider,
-                   ObjectProvider<StorageProperties> storagePropertiesProvider) {
+                   ObjectProvider<StorageProperties> storagePropertiesProvider,
+                   ObjectProvider<NavigationService> navigationServiceProvider) {
         this.fileLifecycleService = Objects.requireNonNull(fileLifecycleService);
         this.authService = Objects.requireNonNull(authService);
         this.activityService = Objects.requireNonNull(activityService);
         this.storagePortProvider = Objects.requireNonNull(storagePortProvider);
         this.urlSignerProvider = Objects.requireNonNull(urlSignerProvider);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
+        this.navigationServiceProvider = Objects.requireNonNull(navigationServiceProvider);
     }
 
     @GetMapping
@@ -88,9 +93,17 @@ class FileController {
     @GetMapping("/{fileId}")
     ResponseEntity<FileMetadataDto> getFileMetadata(
             @AuthenticationPrincipal AuthenticatedUser principal,
-            @PathVariable("fileId") UUID fileId) {
+            @PathVariable("fileId") UUID fileId,
+            @RequestParam(value = "recordAccess", defaultValue = "false") boolean recordAccess) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
         FileMetadataDto metadata = fileLifecycleService.getActiveFileMetadata(principal.userId(), fileId);
+        // Only record Recent access on explicit details view (never background scan/status polling!).
+        if (recordAccess) {
+            NavigationService nav = navigationServiceProvider.getIfAvailable();
+            if (nav != null) {
+                nav.recordMeaningfulAccessBestEffort(principal.userId(), metadata.fileId(), AccessSource.DETAILS_VIEW);
+            }
+        }
         return ResponseEntity.ok()
                 .header(HttpHeaders.ETAG, "\"v" + metadata.lockVersion() + "\"")
                 .body(metadata);
@@ -99,7 +112,8 @@ class FileController {
     @GetMapping("/{fileId}/content")
     ResponseEntity<StreamingResponseBody> downloadFile(
             @AuthenticationPrincipal AuthenticatedUser principal,
-            @PathVariable("fileId") UUID fileId) {
+            @PathVariable("fileId") UUID fileId,
+            @RequestHeader(value = HttpHeaders.ACCEPT, required = false) String acceptHeader) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
 
         // Read-only DB transaction completes BEFORE opening the object storage stream.
@@ -111,6 +125,15 @@ class FileController {
                     principal.userId(), ref.fileId(), null, null, ref.displayName(),
                     ActivityEventType.DOWNLOAD_FAILED, 0L, 0L, "STORAGE_UNAVAILABLE");
             throw storageUnavailable();
+        }
+
+        // Skip thumbnail previews (Accept: image/*) when recording meaningful user downloads in Recent.
+        boolean isThumbnailFetch = acceptHeader != null && acceptHeader.trim().toLowerCase(java.util.Locale.ROOT).startsWith("image/");
+        if (!isThumbnailFetch) {
+            NavigationService nav = navigationServiceProvider.getIfAvailable();
+            if (nav != null) {
+                nav.recordMeaningfulAccessBestEffort(principal.userId(), ref.fileId(), AccessSource.DOWNLOAD_REQUEST);
+            }
         }
 
         // Record genuine download request before streaming begins (distinct from completion).
@@ -237,6 +260,10 @@ class FileController {
                 S3UrlSignerAdapter.MAX_DOWNLOAD_TTL);
 
         // Record URL issuance strictly WITHOUT bytesTransferred or completion claims.
+        NavigationService nav = navigationServiceProvider.getIfAvailable();
+        if (nav != null) {
+            nav.recordMeaningfulAccessBestEffort(principal.userId(), ref.fileId(), AccessSource.DOWNLOAD_URL);
+        }
         activityService.recordEventBestEffort(
                 principal.userId(),
                 ref.fileId(),

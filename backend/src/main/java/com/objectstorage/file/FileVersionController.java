@@ -7,6 +7,8 @@ import com.objectstorage.common.validation.FilenameSanitizer;
 import com.objectstorage.file.FileLifecycleService.FileMetadataDto;
 import com.objectstorage.identity.AuthService;
 import com.objectstorage.identity.AuthenticatedUser;
+import com.objectstorage.navigation.NavigationService;
+import com.objectstorage.navigation.NavigationService.AccessSource;
 import com.objectstorage.quota.QuotaService;
 import com.objectstorage.storage.ObjectStoragePort;
 import com.objectstorage.storage.ObjectStreamHandle;
@@ -56,6 +58,7 @@ class FileVersionController {
     private final AuthService authService;
     private final ActivityService activityService;
     private final ObjectProvider<ObjectStoragePort> storagePortProvider;
+    private final ObjectProvider<NavigationService> navigationServiceProvider;
     private final TransactionTemplate tx;
 
     FileVersionController(FileLifecycleService fileLifecycleService,
@@ -63,12 +66,14 @@ class FileVersionController {
                           AuthService authService,
                           ActivityService activityService,
                           ObjectProvider<ObjectStoragePort> storagePortProvider,
+                          ObjectProvider<NavigationService> navigationServiceProvider,
                           PlatformTransactionManager transactionManager) {
         this.fileLifecycleService = Objects.requireNonNull(fileLifecycleService);
         this.quotaService = Objects.requireNonNull(quotaService);
         this.authService = Objects.requireNonNull(authService);
         this.activityService = Objects.requireNonNull(activityService);
         this.storagePortProvider = Objects.requireNonNull(storagePortProvider);
+        this.navigationServiceProvider = Objects.requireNonNull(navigationServiceProvider);
         this.tx = new TransactionTemplate(Objects.requireNonNull(transactionManager));
     }
 
@@ -96,6 +101,10 @@ class FileVersionController {
         }
 
         long startNanos = System.nanoTime();
+        NavigationService nav = navigationServiceProvider.getIfAvailable();
+        if (nav != null) {
+            nav.recordMeaningfulAccessBestEffort(principal.userId(), fileId, AccessSource.VERSION_ACCESS);
+        }
         activityService.recordEventBestEffort(
                 principal.userId(), fileId, versionId, null, ref.displayName(),
                 ActivityEventType.DOWNLOAD_REQUESTED, ref.sizeBytes(), null, null);
