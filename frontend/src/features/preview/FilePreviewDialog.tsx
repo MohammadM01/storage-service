@@ -211,7 +211,15 @@ export function FilePreviewDialog({
       }
       if (isEditing) return;
 
-      if (e.key === "ArrowLeft" && hasPrev) {
+      if (format === "video" && !errorMessage) {
+        if (e.shiftKey && e.key === "ArrowLeft" && hasPrev) {
+          e.preventDefault();
+          onIndexChange(currentIndex - 1);
+        } else if (e.shiftKey && e.key === "ArrowRight" && hasNext) {
+          e.preventDefault();
+          onIndexChange(currentIndex + 1);
+        }
+      } else if (e.key === "ArrowLeft" && hasPrev) {
         e.preventDefault();
         onIndexChange(currentIndex - 1);
       } else if (e.key === "ArrowRight" && hasNext) {
@@ -235,7 +243,7 @@ export function FilePreviewDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentIndex, hasPrev, hasNext, onIndexChange, onClose]);
+  }, [currentIndex, hasPrev, hasNext, onIndexChange, onClose, format, errorMessage]);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -243,15 +251,16 @@ export function FilePreviewDialog({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  const handleRenewUrl = useCallback(() => {
-    if (item.source === "guest" || binarySource?.mode !== "presigned") return;
+  const handleRenewUrl = useCallback((): boolean => {
+    if (item.source === "guest" || binarySource?.mode !== "presigned") return false;
     if (renewalCountRef.current >= 2) {
       setErrorMessage("Preview link expired. Close and reopen the file to reauthorize.");
-      return;
+      return false;
     }
     renewalCountRef.current += 1;
     const ac = new AbortController();
     void loadItem(true, ac.signal);
+    return true;
   }, [item.source, binarySource?.mode, loadItem]);
 
   const handleDownload = async () => {
@@ -438,7 +447,12 @@ export function FilePreviewDialog({
             </Suspense>
           ) : format === "video" && binarySource ? (
             <Suspense fallback={previewFallback}>
-              <VideoPreview key={binarySource.url} url={binarySource.url} onAuthExpired={handleRenewUrl} />
+              <VideoPreview
+                key={`${item.id}-${item.versionId ?? ""}`}
+                url={binarySource.url}
+                onAuthExpired={handleRenewUrl}
+                onToggleFullscreen={() => void toggleFullscreen()}
+              />
             </Suspense>
           ) : format === "text" && textData ? (
             <Suspense fallback={previewFallback}>

@@ -383,6 +383,35 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         errorCode: undefined,
       });
 
+      // Ensure transfer config is resolved before streaming any bytes to POST /api/v1/files,
+      // preventing Tomcat ERR_CONNECTION_RESET when DIRECT_ONLY_TRANSFERS=true rejects large bodies.
+      if (!directOnlyTransfersRef.current) {
+        try {
+          const cfg = await queryClient.ensureQueryData({
+            queryKey: ["uploads", "config"],
+            queryFn: fetchTransferConfig,
+            staleTime: 10 * 60_000,
+          });
+          directUploadsEnabledRef.current = Boolean(cfg.directUploadsEnabled);
+          directOnlyTransfersRef.current = Boolean(cfg.directOnlyTransfers);
+        } catch {
+          // Proceed and let backend response decide if config check transiently failed.
+        }
+      }
+      if (directOnlyTransfersRef.current) {
+        updateItem(item.id, {
+          mode: "MULTIPART",
+          status: "queued",
+          progress: 0,
+          uploadedBytes: 0,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          errorMessage: undefined,
+          errorCode: undefined,
+        });
+        return;
+      }
+
       const headers: Record<string, string> = {
         "Content-Type": "application/octet-stream",
         "X-Expected-File-Size": String(item.file.size),
@@ -563,7 +592,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [invalidateAfterChange, updateItem]
+    [invalidateAfterChange, queryClient, updateItem]
   );
 
   // --- Multipart upload (> 100 MiB up to 1 GiB, or resumed session) ---

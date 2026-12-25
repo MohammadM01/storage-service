@@ -33,10 +33,11 @@
 ## 3. Local Development vs. Docker Deployment
 
 - **Local development** uses `compose.yaml` (`obstrix-dev` project, PostgreSQL `127.0.0.1:5442`, SeaweedFS `127.0.0.1:9333`, ClamAV `127.0.0.1:3310`, Mailpit SMTP `127.0.0.1:1025` / UI `http://127.0.0.1:8025`, `.env`) alongside `backend` on `:8081` and Vite on `:5174`. Manage local services cleanly using `scripts/dev/`:
-  - `.\scripts\dev\start-all.ps1` — starts infra, backend (JDK 21 + Maven Wrapper), and frontend in independent Windows terminals (reuses running services and caches).
-  - `.\scripts\dev\start-infra.ps1` / `start-backend.ps1` / `start-frontend.ps1` — start individual layers.
-  - `.\scripts\dev\status.ps1` — inspect running OBSTRIX containers, ports, and resource usage.
-  - `.\scripts\dev\stop-all.ps1` — stop only OBSTRIX-owned processes/containers (never deletes volumes).
+  - `.\scripts\dev\start-all.ps1` (or `.\scripts\dev\start-all.ps1 -Cloud` for cloud-hybrid Neon + Backblaze B2 mode) — starts/reuses infra, waits for ClamAV and Mailpit health, launches backend directly with JDK 21 (Maven skipped when classes/classpath are current), waits for `/actuator/health` `UP`, and starts/reuses Vite.
+  - `.\scripts\dev\start-infra.ps1` (`-CloudOnly` starts only ClamAV and Mailpit) / `start-backend.ps1` / `scripts\cloud\start-backend-cloud.ps1` / `start-frontend.ps1` — manage individual layers.
+  - `.\scripts\dev\status.ps1` — inspect running OBSTRIX containers, active profile, source staleness, ports, and RAM usage.
+  - `.\scripts\dev\stop-all.ps1` (`-KeepInfra` preserves running containers) — stop only OBSTRIX-owned processes/containers (never deletes volumes).
+  - **Windows Docker Desktop reliability note:** Start Docker Desktop via its normal GUI/supported interface before running startup scripts (or reuse it when `docker info` succeeds). Inside automated Windows runner shells, `Start-Process "Docker Desktop.exe"` from a short-lived command exits when Windows Job Object cleanup terminates that command; keep Docker Desktop running in the user session instead of launching internal Docker binaries or altering Windows startup services.
 - **Isolated deployment packaging** uses `compose.deploy.yaml` (`obstrix-deploy` project, separate volumes `obstrix_deploy_postgres_data`, `obstrix_deploy_seaweedfs_data`, and `obstrix_deploy_clamav_data`, `.env.deploy`, Nginx app on `127.0.0.1:8188`, S3 gateway on `127.0.0.1:9334`). It never touches development volumes or `.env`.
 
 ---
