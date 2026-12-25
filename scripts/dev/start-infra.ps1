@@ -1,8 +1,12 @@
 <#
 .SYNOPSIS
-    Starts isolated OBSTRIX local infrastructure (PostgreSQL, SeaweedFS, ClamAV) via Compose.
+    Starts isolated OBSTRIX local infrastructure via Compose.
+    Pass -CloudOnly to start only ClamAV and Mailpit (for Neon + Backblaze B2 cloud-hybrid mode).
     Reuses running healthy containers, never deletes volumes, never prints credentials.
 #>
+param(
+    [switch]$CloudOnly
+)
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -23,6 +27,17 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "[OBSTRIX] Starting isolated obstrix-dev infrastructure (reusing existing containers/volumes)..." -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
+    if ($CloudOnly) {
+        Write-Host "[OBSTRIX] Cloud-hybrid mode: starting only ClamAV and Mailpit (skipping local Postgres and SeaweedFS)..." -ForegroundColor Cyan
+        docker compose -f $ComposeFile --env-file $EnvFile up -d --wait clamav mailpit
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "docker compose up (clamav mailpit) failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+        }
+        Write-Host "[OBSTRIX] Cloud-hybrid infra ready: ClamAV (:3310), Mailpit SMTP (:1025) / UI (http://127.0.0.1:8025)." -ForegroundColor Green
+        return
+    }
+
     docker compose -f $ComposeFile --env-file $EnvFile up -d --wait
     if ($LASTEXITCODE -ne 0) {
         Write-Error "docker compose up failed (exit $LASTEXITCODE)."

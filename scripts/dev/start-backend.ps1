@@ -1,18 +1,22 @@
 <#
 .SYNOPSIS
-    Starts OBSTRIX Spring Boot backend on port 8081 using JDK 21 and Maven Wrapper in an independent terminal.
-    Prevents duplicate processes, loads ignored .env privately (never prints secrets), preserves antivirus.
+    Starts OBSTRIX local Spring Boot backend on port 8081 using JDK 21 fast direct classpath launch.
+    Reuses healthy unchanged services, skips Maven/test-compile on unchanged restarts, never prints secrets.
 #>
 param(
-    [switch]$Inline
+    [switch]$Inline,
+    [switch]$ForceRestart
 )
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "common.ps1")
+
+$RepoRoot = Get-ObstrixRepoRoot
 $BackendDir = Join-Path $RepoRoot "backend"
 $EnvFile = Join-Path $RepoRoot ".env"
 $Jdk21 = Join-Path $env:LOCALAPPDATA "Programs\Java\temurin-21"
 $Port = 8081
+$Profile = "local"
 
 if (-not (Test-Path $EnvFile)) {
     Write-Error "Missing .env file. Copy .env.example to .env and populate fresh local credentials first."
@@ -23,42 +27,51 @@ if (-not (Test-Path (Join-Path $Jdk21 "bin\java.exe"))) {
     exit 1
 }
 
-# Read SERVER_PORT without printing any secrets.
-Get-Content $EnvFile | ForEach-Object {
-    if ($_ -match '^\s*SERVER_PORT\s*=\s*(\d+)\s*$') {
-        $Port = [int]$Matches[1]
-    }
-}
+$vars = Read-ObstrixEnvFile -EnvFile $EnvFile
+if ($vars["SERVER_PORT"] -match '^\d+$') { $Port = [int]$vars["SERVER_PORT"] }
 
-# Guard against duplicate processes / port conflicts.
-$listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($listener) {
-    $proc = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
-    try {
-        $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/actuator/health" -TimeoutSec 2
-        if ($health.status -eq "UP") {
-            Write-Host "[OBSTRIX] Backend already running and UP on :$Port (PID=$($listener.OwningProcess)). Reusing." -ForegroundColor Green
-            exit 0
-        }
-    } catch { }
-    Write-Warning "[OBSTRIX] Port :$Port is already in use by PID=$($listener.OwningProcess) ($($proc.Name)). Stop it before starting backend."
+$envHash = Get-ObstrixFileHash -Path $EnvFile
+$check = Test-ObstrixBackendReusable -BackendDir $BackendDir -ExpectedProfile $Profile -Port $Port -EnvHash $envHash
+
+if ($check.Status -eq "CONFLICT") {
+    Write-Warning "[OBSTRIX] $($check.Reason). Stop the conflicting process before starting."
     exit 2
 }
+if (-not $ForceRestart -and $check.Status -eq "REUSABLE") {
+    Write-Host "[OBSTRIX] Local backend already UP and current on :$Port (PID=$($check.Pid)). Reusing." -ForegroundColor Green
+    exit 0
+}
+if ($check.Status -ne "STOPPED") {
+    Write-Host "[OBSTRIX] Restarting backend ($($check.Reason))..." -ForegroundColor Yellow
+    [void](Stop-ObstrixPortListener -Port $Port -Label "Backend" -AllowedNames @("java.exe", "javaw.exe") -CmdHint "backend-0\.1\.0-SNAPSHOT\.jar|ObjectStorageApplication|spring-boot:run" -RepoRoot $RepoRoot)
+    Clear-ObstrixRuntimeState -BackendDir $BackendDir
+    Start-Sleep -Milliseconds 400
+}
+
+$build = Ensure-ObstrixBackendBuild -BackendDir $BackendDir -Jdk21 $Jdk21
+$fpHash = $build.Fingerprint.SourceHash
+$cpFile = $build.ClasspathFile
+$JavaExe = Join-Path $Jdk21 "bin\java.exe"
 
 $RunnerScript = @"
-`$Host.UI.RawUI.WindowTitle = 'OBSTRIX Backend (:$Port)'
+`$ErrorActionPreference = 'Stop'
+. '$($PSScriptRoot)\common.ps1'
+if (`$Host.UI.RawUI) { `$Host.UI.RawUI.WindowTitle = 'OBSTRIX Backend (:$Port)' }
 `$env:JAVA_HOME = '$Jdk21'
 `$env:PATH = "`$env:JAVA_HOME\bin;`$env:PATH"
-`$env:MAVEN_OPTS = '-Xmx512m'
-Get-Content '$EnvFile' | ForEach-Object {
-    `$line = `$_.Trim()
-    if (`$line -and -not `$line.StartsWith('#') -and `$line -match '^([^=]+)=(.*)$') {
-        [Environment]::SetEnvironmentVariable(`$Matches[1].Trim(), `$Matches[2].Trim().Trim('"').Trim("'"), 'Process')
-    }
+`$envVars = Read-ObstrixEnvFile -EnvFile '$EnvFile'
+foreach (`$k in `$envVars.Keys) {
+    [Environment]::SetEnvironmentVariable(`$k, `$envVars[`$k], 'Process')
 }
+`$cp = "target\classes;" + (Get-Content -Raw '$cpFile').Trim()
 Set-Location '$BackendDir'
-Write-Host '[OBSTRIX] Starting Spring Boot backend on :$Port (JDK 21, incremental Maven Wrapper)...' -ForegroundColor Cyan
-.\mvnw.cmd spring-boot:run "-Dspring-boot.run.jvmArguments=-Xmx512m -XX:+UseG1GC"
+Set-ObstrixRuntimeState -BackendDir '$BackendDir' -Profile '$Profile' -Port $Port -ProcessId `$PID -SourceHash '$fpHash' -EnvHash '$envHash'
+Write-Host '[OBSTRIX] Launching local backend directly with JDK 21 (profile=local, :$Port)...' -ForegroundColor Cyan
+try {
+    & '$JavaExe' -Xmx512m -XX:+UseG1GC -XX:TieredStopAtLevel=1 -cp `$cp com.objectstorage.ObjectStorageApplication
+} finally {
+    Clear-ObstrixRuntimeState -BackendDir '$BackendDir'
+}
 "@
 
 if ($Inline) {
@@ -66,6 +79,5 @@ if ($Inline) {
 } else {
     $Encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($RunnerScript))
     Start-Process powershell.exe -ArgumentList "-NoExit", "-EncodedCommand", $Encoded -WorkingDirectory $BackendDir | Out-Null
-    Write-Host "[OBSTRIX] Launched backend in an independent PowerShell window (http://127.0.0.1:$Port)." -ForegroundColor Green
+    Write-Host "[OBSTRIX] Launched local backend in an independent PowerShell window (http://127.0.0.1:$Port)." -ForegroundColor Green
 }
-

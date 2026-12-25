@@ -8,35 +8,26 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "common.ps1")
+$RepoRoot = Get-ObstrixRepoRoot
+$BackendDir = Join-Path $RepoRoot "backend"
 $EnvFile = Join-Path $RepoRoot ".env"
 $ComposeFile = Join-Path $RepoRoot "compose.yaml"
 
-function Stop-ObstrixPortListener([int]$Port, [string]$Label, [string[]]$AllowedNames, [string]$CmdHint) {
-    $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    if (-not $conns) {
-        Write-Host "[OBSTRIX] $Label (:$Port) is not running." -ForegroundColor DarkGray
-        return
-    }
-    $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
-    foreach ($procId in $pids) {
-        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
-        if (-not $cim) { continue }
-        $name = $cim.Name
-        $cmdLine = [string]$cim.CommandLine
-        $isAllowedName = $AllowedNames | Where-Object { $name -ieq $_ }
-        $isObstrixOwned = $cmdLine -match [regex]::Escape($RepoRoot) -or $cmdLine -match $CmdHint
-        if ($isAllowedName -and $isObstrixOwned) {
-            Write-Host "[OBSTRIX] Stopping $Label PID=$procId ($name)..." -ForegroundColor Yellow
-            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-        } else {
-            Write-Warning "[OBSTRIX] Skipping PID=$procId ($name) on :$Port - does not look OBSTRIX-owned."
-        }
-    }
+try {
+    $stoppedBe = Stop-ObstrixPortListener -Port 8081 -Label "Backend" -AllowedNames @("java.exe", "javaw.exe") -CmdHint "backend-0\.1\.0-SNAPSHOT\.jar|ObjectStorageApplication|spring-boot:run" -RepoRoot $RepoRoot
+    if (-not $stoppedBe) { Write-Host "[OBSTRIX] Backend (:8081) is not running." -ForegroundColor DarkGray }
+} catch {
+    Write-Warning $_.Exception.Message
 }
+Clear-ObstrixRuntimeState -BackendDir $BackendDir
 
-Stop-ObstrixPortListener -Port 8081 -Label "Backend" -AllowedNames @("java.exe", "javaw.exe") -CmdHint "backend-0\.1\.0-SNAPSHOT\.jar|ObjectStorageApplication|spring-boot:run"
-Stop-ObstrixPortListener -Port 5174 -Label "Frontend" -AllowedNames @("node.exe") -CmdHint "vite|obstrix"
+try {
+    $stoppedFe = Stop-ObstrixPortListener -Port 5174 -Label "Frontend" -AllowedNames @("node.exe") -CmdHint "vite|obstrix" -RepoRoot $RepoRoot
+    if (-not $stoppedFe) { Write-Host "[OBSTRIX] Frontend (:5174) is not running." -ForegroundColor DarkGray }
+} catch {
+    Write-Warning $_.Exception.Message
+}
 
 if (-not $KeepInfra) {
     if (Test-Path $EnvFile) {
@@ -55,4 +46,3 @@ if (-not $KeepInfra) {
 }
 
 Write-Host "[OBSTRIX] Stop complete. No volumes removed and no unrelated apps touched." -ForegroundColor Green
-

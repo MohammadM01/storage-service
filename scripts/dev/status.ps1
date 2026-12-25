@@ -26,7 +26,17 @@ try {
     $h = Invoke-RestMethod -Uri "http://127.0.0.1:8081/actuator/health" -TimeoutSec 2
     $be = "{0} (http://127.0.0.1:8081)" -f $h.status
 } catch { }
-Write-Host ("Backend  (:8081): {0}" -f $be)
+. (Join-Path $PSScriptRoot "common.ps1")
+$RepoRoot = Get-ObstrixRepoRoot
+$BackendDir = Join-Path $RepoRoot "backend"
+$rt = Get-ObstrixRuntimeState -BackendDir $BackendDir
+$beExtra = ""
+if ($be -ne "DOWN" -and $rt) {
+    $fp = Get-ObstrixBackendFingerprint -BackendDir $BackendDir
+    $stale = if ($rt.sourceHash -ne $fp.SourceHash) { "SOURCE CHANGED" } else { "current" }
+    $beExtra = " [profile=$($rt.profile), $stale]"
+}
+Write-Host ("Backend  (:8081): {0}{1}" -f $be, $beExtra)
 
 # ClamAV zPING probe
 $av = "DOWN"
