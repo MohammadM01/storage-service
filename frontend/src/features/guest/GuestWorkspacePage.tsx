@@ -33,6 +33,10 @@ import { toast } from "sonner";
 import { EmptyState } from "@/components/EmptyState";
 import { ObstrixLogo } from "@/components/ObstrixLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { SearchCommandPalette } from "@/features/search/SearchCommandPalette";
+import { runGuestSearch } from "@/features/search/guestSearchEngine";
+import { clearSearchHistory } from "@/features/search/searchHistory";
+import type { SearchResultItem } from "@/features/search/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -112,6 +116,8 @@ export function GuestWorkspacePage() {
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [sort, setSort] = useState<SortKey>("updatedAt,desc");
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [guestSearchFilter, setGuestSearchFilter] = useState<{ query: string; items: SearchResultItem[] } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -127,6 +133,17 @@ export function GuestWorkspacePage() {
   const [limitDialog, setLimitDialog] = useState<{ open: boolean; requiredBytes?: number }>({ open: false });
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const reload = useCallback(async () => {
     if (!isIndexedDbAvailable()) {
@@ -668,15 +685,32 @@ export function GuestWorkspacePage() {
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <div className="relative hidden sm:block sm:w-64 md:w-80">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter current folder…"
-                className="h-8 pl-8 text-xs"
-              />
-            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="hidden h-8 w-56 items-center justify-between gap-2 px-2.5 text-xs font-normal text-muted-foreground sm:inline-flex md:w-72 cursor-pointer"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search local demo files"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Search demo files…</span>
+              </span>
+              <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                Ctrl K
+              </kbd>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="sm:hidden"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search local demo files"
+            >
+              <Search className="h-4 w-4" />
+            </Button>
             <Badge
               variant="outline"
               className="hidden items-center gap-1 border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-300 md:inline-flex"
@@ -1391,6 +1425,108 @@ export function GuestWorkspacePage() {
         requiredBytes={limitDialog.requiredBytes}
         onOpenChange={(open) => setLimitDialog((s) => ({ ...s, open }))}
       />
+
+      <SearchCommandPalette
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        accountKey="guest-demo"
+        mode="guest"
+        currentFolderId={currentFolderId}
+        guestSuggest={async (q) => {
+          if (!snapshot) return [];
+          return runGuestSearch(snapshot, { query: q, page: 1, size: 8 }).items;
+        }}
+        onSelectResult={(item) => {
+          if (item.itemType === "FOLDER") {
+            setTab("files");
+            setCurrentFolderId(item.id);
+          } else {
+            const f = snapshot?.files.find((x) => x.fileId === item.id);
+            if (f) handleOpenPreview(f, snapshot?.files.filter((x) => x.state === "ACTIVE") ?? [f]);
+          }
+        }}
+        onOpenLocation={(item) => {
+          setTab("files");
+          setCurrentFolderId(item.parentFolderId);
+        }}
+        onViewAllResults={(q) => {
+          if (!snapshot || !q.trim()) {
+            setGuestSearchFilter(null);
+            setSearch("");
+            return;
+          }
+          const res = runGuestSearch(snapshot, { query: q, page: 1, size: 50 });
+          setGuestSearchFilter({ query: q, items: res.items });
+          setSearch(q);
+          setTab("files");
+        }}
+      />
+
+      {/* Guest global search results modal when viewing all results */}
+      <Dialog open={Boolean(guestSearchFilter)} onOpenChange={(o) => !o && setGuestSearchFilter(null)}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Local search results</DialogTitle>
+            <DialogDescription>
+              {guestSearchFilter?.items.length ?? 0} match{(guestSearchFilter?.items.length ?? 0) === 1 ? "" : "es"} for &ldquo;{guestSearchFilter?.query}&rdquo; (browser-local only)
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-80 space-y-1 overflow-y-auto">
+            {guestSearchFilter?.items.map((item) => (
+              <div
+                key={`${item.itemType}-${item.id}`}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted/50"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuestSearchFilter(null);
+                    if (item.itemType === "FOLDER") {
+                      setTab("files");
+                      setCurrentFolderId(item.id);
+                    } else {
+                      const f = snapshot?.files.find((x) => x.fileId === item.id);
+                      if (f) handleOpenPreview(f, [f]);
+                    }
+                  }}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left font-medium text-foreground"
+                >
+                  <span className="truncate">{item.displayName}</span>
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => {
+                    setGuestSearchFilter(null);
+                    setTab("files");
+                    setCurrentFolderId(item.parentFolderId);
+                  }}
+                >
+                  Locate
+                </Button>
+              </div>
+            ))}
+            {guestSearchFilter && guestSearchFilter.items.length === 0 && (
+              <p className="py-6 text-center text-xs text-muted-foreground">No matching local items found.</p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                clearSearchHistory("guest-demo");
+                setGuestSearchFilter(null);
+                setSearch("");
+              }}
+            >
+              Close & clear history
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

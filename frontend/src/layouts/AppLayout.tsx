@@ -48,7 +48,9 @@ import {
   unpinFolder,
 } from "@/features/navigation/api";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
+import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import { QuotaCard } from "@/features/quota/QuotaCard";
+import { SearchCommandPalette } from "@/features/search/SearchCommandPalette";
 import { useWorkspaceBootstrap } from "@/features/workspace/WorkspaceBootstrapContext";
 import { useUploads } from "@/features/uploads/UploadContext";
 import {
@@ -485,6 +487,7 @@ function SidebarContent({
 export function AppLayout() {
   const { user } = useAuth();
   const { enqueueFolderUpload } = useUploads();
+  const { openPreview } = useFilePreview();
   const location = useLocation();
   const navigate = useNavigate();
   const folderMatch = useMatch("/folders/:folderId");
@@ -496,6 +499,7 @@ export function AppLayout() {
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<DiscoveryProgress | null>(null);
@@ -613,19 +617,12 @@ export function AppLayout() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (location.pathname !== "/") {
-          navigate("/");
-          window.setTimeout(() => {
-            document.getElementById("obstrix-file-search")?.focus();
-          }, 80);
-        } else {
-          document.getElementById("obstrix-file-search")?.focus();
-        }
+        setSearchOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [location.pathname, navigate]);
+  }, []);
 
   const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : "OB";
   const headerContext = getHeaderContext(location.pathname);
@@ -682,29 +679,32 @@ export function AppLayout() {
                 {headerContext}
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (location.pathname !== "/") {
-                    navigate("/");
-                    window.setTimeout(() => document.getElementById("obstrix-file-search")?.focus(), 80);
-                  } else {
-                    document.getElementById("obstrix-file-search")?.focus();
-                  }
-                }}
-                aria-label={isFilesRoute ? "Filter current folder" : "Go to My Files and filter"}
-                className="hidden sm:inline-flex h-8.5 w-full max-w-[280px] items-center justify-between gap-3 rounded-lg border border-border-subtle bg-card px-3 text-[12.5px] text-muted-foreground shadow-subtle transition-colors duration-[120ms] hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2 truncate">
-                  <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                  <span className="truncate">
-                    {isFilesRoute ? "Filter current folder…" : "Filter in My Files…"}
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="Open global search"
+                  className="hidden sm:inline-flex h-8.5 w-full max-w-[300px] items-center justify-between gap-3 rounded-lg border border-border-subtle bg-card px-3 text-[12.5px] text-muted-foreground shadow-subtle transition-colors duration-[120ms] hover:border-border-strong hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                    <span className="truncate">Search files & folders…</span>
                   </span>
-                </span>
-                <kbd className="hidden md:inline-block shrink-0 rounded border border-border-subtle bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  Ctrl K
-                </kbd>
-              </button>
+                  <kbd className="hidden md:inline-block shrink-0 rounded border border-border-subtle bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    Ctrl K
+                  </kbd>
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="sm:hidden shrink-0"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="Search workspace"
+                >
+                  <Search className="h-4 w-4" strokeWidth={1.75} />
+                </Button>
+              </>
             )}
           </div>
 
@@ -799,6 +799,38 @@ export function AppLayout() {
           />
         </Suspense>
       )}
+      <SearchCommandPalette
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        accountKey={user?.userId ?? "anon"}
+        mode="cloud"
+        currentFolderId={currentFolderId}
+        onSelectResult={(item) => {
+          if (item.itemType === "FOLDER") {
+            navigate(`/folders/${item.id}`);
+          } else {
+            openPreview([
+              {
+                id: item.id,
+                displayName: item.displayName,
+                contentType: item.contentType,
+                sizeBytes: item.sizeBytes ?? 0,
+                updatedAt: item.updatedAt ?? undefined,
+                sha256: item.sha256 ?? undefined,
+                versionId: item.versionId ?? undefined,
+                versionNumber: item.versionNumber ?? undefined,
+                source: "cloud",
+              },
+            ]);
+          }
+        }}
+        onOpenLocation={(item) => {
+          navigate(item.parentFolderId ? `/folders/${item.parentFolderId}` : "/");
+        }}
+        onViewAllResults={(q, filters) => {
+          navigate("/search", { state: { query: q, filters } });
+        }}
+      />
       <UploadQueuePanel />
     </div>
   );

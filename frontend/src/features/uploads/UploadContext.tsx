@@ -321,6 +321,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           queryClient.invalidateQueries({ queryKey: FOLDERS_QUERY_KEY }),
           queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
           queryClient.invalidateQueries({ queryKey: ["navigation"] }),
+          queryClient.invalidateQueries({ queryKey: ["search"] }),
         ];
         if (doVersions) {
           tasks.push(queryClient.invalidateQueries({ queryKey: VERSION_HISTORY_QUERY_KEY }));

@@ -152,11 +152,11 @@ sequenceDiagram
 
 ## Database & Storage Architecture
 
-- **Flyway migrations:** `V1`–`V26` (all immutable and validated).
+- **Flyway migrations:** `V1`–`V27` applied and validated on both local PostgreSQL 17 and Neon PostgreSQL 18.7 (`pg_trgm 1.6` active with all 4 search indexes valid; runtime still falls back safely to parameterized `ILIKE` if `pg_trgm` is absent).
 - **Schema (`39` tables total):**
   - `37` application tables: `users`, `recovery_tokens`, `email_verification_tokens`, `password_reset_tokens`, `user_mfa_totp`, `mfa_recovery_codes`, `mfa_challenges`, `mfa_audit_events`, `user_sessions`, `login_history_events`, `rate_limit_windows`, `rate_limit_buckets`, `security_events`, `user_notifications`, `notification_preferences`, `security_email_outbox`, `storage_quotas`, `files`, `file_versions`, `folders`, `folder_upload_batches`, `folder_upload_batch_folders`, `bulk_operations`, `bulk_operation_items`, `user_stars`, `user_recent_files`, `user_pinned_folders`, `user_navigation_preferences`, `upload_sessions`, `upload_parts`, `quota_reservations`, `share_links`, `background_jobs`, `analytics_metadata`, `activity_events`, `admin_audit_logs`, `platform_storage_config`.
   - `2` Spring Session JDBC tables: `SPRING_SESSION`, `SPRING_SESSION_ATTRIBUTES`.
-- **REST API surface:** `117` endpoints across `26` controllers (`116` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`).
+- **REST API surface:** `119` endpoints across `27` controllers (`118` under `/api/v1/**` + `1` secret-protected `/api/internal/maintenance`), including privacy-preserving `POST /api/v1/search` and `POST /api/v1/search/suggest`.
 - **Storage layout:** Generated immutable keys (`objects/{ownerUserId}/{fileId}/{versionId}`) in a private S3-compatible bucket. Zero anonymous bucket access.
 
 ---
@@ -286,7 +286,7 @@ npm run typecheck; npm run lint; npm run build
 | [hld/05-reliability-deployment.md](docs/hld/05-reliability-deployment.md) | Reliability, backups, monitoring, and deployment topology |
 | [04-database-design.md](docs/04-database-design.md) | PostgreSQL 17 schema design (`V1`–`V26`, `39` tables) |
 | [05-low-level-design.md](docs/05-low-level-design.md) | Package structure, interfaces, validation & quarantine LLD |
-| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`115` endpoints), errors, idempotency |
+| [06-api-contracts.md](docs/06-api-contracts.md) | REST API contracts (`119` endpoints), errors, idempotency |
 | [07-deployment.md](docs/07-deployment.md) | Isolated Docker Compose, Nginx, ClamAV, HTTPS overlay, backup/restore |
 
 ---

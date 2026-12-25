@@ -59,6 +59,9 @@ const ActivityPage = lazy(() =>
 const TrashPage = lazy(() =>
   import("@/features/files/TrashPage").then((m) => ({ default: m.TrashPage }))
 );
+const SearchResultsPage = lazy(() =>
+  import("@/features/search/SearchResultsPage").then((m) => ({ default: m.SearchResultsPage }))
+);
 const NotificationsPage = lazy(() =>
   import("@/features/notifications/NotificationsPage").then((m) => ({ default: m.NotificationsPage }))
 );
@@ -291,6 +294,14 @@ export default function App() {
                         element={
                           <Suspense fallback={<RouteFallback />}>
                             <TrashPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/search"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <SearchResultsPage />
                           </Suspense>
                         }
                       />

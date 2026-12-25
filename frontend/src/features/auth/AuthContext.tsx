@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useLocation } from "react-router-dom";
 import { clearCsrfToken, refreshCsrfToken, setUnauthorizedHandler } from "@/api/client";
 import { resetPrefetchCache } from "@/lib/prefetch";
+import { clearAllAccountSearchState } from "@/features/search/searchHistory";
 import { ApiClientError } from "@/lib/errors";
 import { fetchCurrentUser, loginUser, logoutUser, registerUser, verifyMfaChallenge } from "./api";
 import type { AuthUser, CredentialsInput, RegisterInput, RegisterResponse } from "./types";
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus("unauthenticated");
     lastUserIdRef.current = null;
     resetPrefetchCache();
+    clearAllAccountSearchState();
     queryClient.clear();
   }, [queryClient]);
 
@@ -118,6 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // (mutations automatically await refreshCsrfToken via axios interceptor if in flight).
       clearCsrfToken();
       if (lastUserIdRef.current && nextUserId && lastUserIdRef.current !== nextUserId) {
+        clearAllAccountSearchState();
         queryClient.clear();
       }
       if (profileHint) {
