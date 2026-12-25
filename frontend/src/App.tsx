@@ -87,6 +87,9 @@ const NotFoundPage = lazy(() =>
 const GuestWorkspacePage = lazy(() =>
   import("@/features/guest/GuestWorkspacePage").then((m) => ({ default: m.GuestWorkspacePage }))
 );
+const PublicSharePage = lazy(() =>
+  import("@/features/shares/PublicSharePage").then((m) => ({ default: m.PublicSharePage }))
+);
 
 function RouteFallback() {
   return (
@@ -160,6 +163,14 @@ export default function App() {
               <ScopedUploadProvider>
                 <Routes>
                   <Route path="/login" element={<LoginPage />} />
+                  <Route
+                    path="/s/:token"
+                    element={
+                      <Suspense fallback={<AuthFallback />}>
+                        <PublicSharePage />
+                      </Suspense>
+                    }
+                  />
                   <Route
                     path="/demo"
                     element={

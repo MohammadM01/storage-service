@@ -483,7 +483,7 @@ public class FileLifecycleService {
                 .filter(f -> folderHierarchyService.isFolderChainActive(ownerUserId, f.getFolderId()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         FileVersionEntity active = versionRepository.findActiveByFileIdAndOwnerUserId(fileId, ownerUserId)
-                .filter(v -> !malwareScanEnabled || "CLEAN".equals(v.getScanStatus()))
+                .filter(v -> isVersionReadableByScanPolicy(v.getScanStatus()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
 
         return new FileDownloadRef(
@@ -972,7 +972,7 @@ public class FileLifecycleService {
                 .filter(v -> v.getFileId().equals(fileId))
                 .filter(v -> v.getVersionState() == FileVersionState.ACTIVE
                         || v.getVersionState() == FileVersionState.SUPERSEDED)
-                .filter(v -> !malwareScanEnabled || "CLEAN".equals(v.getScanStatus()))
+                .filter(v -> isVersionReadableByScanPolicy(v.getScanStatus()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         return new FileDownloadRef(
                 file.getFileId(),
@@ -1055,7 +1055,7 @@ public class FileLifecycleService {
                 .filter(v -> v.getFileId().equals(fileId))
                 .filter(v -> v.getVersionState() == FileVersionState.SUPERSEDED
                         || v.getVersionState() == FileVersionState.ACTIVE)
-                .filter(v -> !malwareScanEnabled || "CLEAN".equals(v.getScanStatus()))
+                .filter(v -> isVersionReadableByScanPolicy(v.getScanStatus()))
                 .orElseThrow(FileLifecycleService::fileNotFound);
         if (source.getVersionState() == FileVersionState.ACTIVE) {
             throw new ApiException(
@@ -1075,6 +1075,9 @@ public class FileLifecycleService {
         FileVersionEntity pending = FileVersionEntity.createPending(
                 fileId, ownerUserId, nextVersionNumber, newObjectKey,
                 source.getSizeBytes(), source.getContentType(), source.getSha256Hex(), nowMicros());
+        if (!malwareScanEnabled) {
+            pending.markScanSkipped();
+        }
         versionRepository.saveAndFlush(pending);
 
         PendingVersionHandle dest = new PendingVersionHandle(
@@ -1383,6 +1386,12 @@ public class FileLifecycleService {
     private Instant monotonic(Instant floor) {
         Instant now = nowMicros();
         return now.isBefore(floor) ? floor : now;
+    }
+
+    private boolean isVersionReadableByScanPolicy(String scanStatus) {
+        return malwareScanEnabled
+                ? "CLEAN".equals(scanStatus)
+                : ("CLEAN".equals(scanStatus) || "SKIPPED".equals(scanStatus));
     }
 
     static ApiException fileNotFound() {

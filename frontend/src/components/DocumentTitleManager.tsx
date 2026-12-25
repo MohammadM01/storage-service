@@ -39,6 +39,9 @@ const TRANSFERRING_STATUSES = new Set([
 
 function resolveRouteTitle(pathname: string): string {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (normalized.startsWith("/s/")) {
+    return "Shared File · OBSTRIX";
+  }
   if (Object.prototype.hasOwnProperty.call(ROUTE_TITLES, normalized)) {
     return ROUTE_TITLES[normalized];
   }

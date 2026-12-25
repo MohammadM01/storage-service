@@ -183,6 +183,11 @@ app:
     user2-password: ${DEMO_USER_2_PASSWORD:}
   sharing:
     public-base-url: ${APP_PUBLIC_BASE_URL:http://localhost:5174}
+    idempotency-replay-window-minutes: ${SHARE_IDEMPOTENCY_REPLAY_WINDOW_MINUTES:5}
+    redemption-retention-hours: ${SHARE_REDEMPTION_RETENTION_HOURS:168}
+    redemption-cleanup-batch-size: ${SHARE_REDEMPTION_CLEANUP_BATCH_SIZE:500}
+    redemption-cleanup-enabled: ${SHARE_REDEMPTION_CLEANUP_ENABLED:true}
+    redemption-cleanup-cron: ${SHARE_REDEMPTION_CLEANUP_CRON:0 15 * * * *}
   cleanup:
     enabled: ${CLEANUP_WORKER_ENABLED:true}
     poll-interval-ms: ${CLEANUP_POLL_INTERVAL_MS:10000}

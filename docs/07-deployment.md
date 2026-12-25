@@ -17,7 +17,7 @@
 
 - **`obstrix_data_net` and `obstrix_scanner_net` are `internal: true`:** PostgreSQL, SeaweedFS, and ClamAV accept zero direct host connections in `compose.deploy.yaml`. Only `clamav` joins `obstrix_scanner_egress_net` so FreshClam can download signature updates outbound.
 - **Two S3 endpoints:** Spring Boot talks internally to `http://seaweedfs:8333`. `S3Presigner` signs browser URLs against `S3_PUBLIC_ENDPOINT` (`http://127.0.0.1:9334` locally; `https://s3.example.com` in production). Nginx preserves `Host`, raw URI, and query strings without rewriting so SigV4 signatures validate.
-- **No query-string or share-token logging:** Nginx uses a custom `obstrix_safe` log format that logs `$uri` only (never `$request_uri`) and replaces `/api/v1/public/shares/<token>` with `/api/v1/public/shares/REDACTED`.
+- **No query-string or share-token logging:** Nginx uses a custom `obstrix_safe` log format that logs `$uri` only (never `$request_uri`) and replaces both `/api/v1/public/shares/<token>` and `/s/<token>` with `REDACTED` (`ProblemDetailFactory` applies identical redaction to RFC 9457 error `instance` paths).
 - **No public Actuator access:** `/actuator/*` returns `403` through Nginx. Container health probes hit `http://127.0.0.1:8080/actuator/health` strictly inside the container.
 
 ---
@@ -239,3 +239,13 @@ Get-Content -AsByteStream obstrix-pg-backup.dump |
 - **No built-in observability stack:** Logs go to stdout/stderr; wire centralized log shipping, disk-space alerts, and `FAILED` background-job monitoring before production.
 - **Manual TLS renewal:** Certificate issuance/renewal and Nginx reload (`nginx -s reload`) are outside Compose.
 - **Local HTTP tests ≠ production:** Loopback HTTP verification does not substitute for HTTPS, real DNS, external firewall rules, off-host backups, or load/soak testing.
+
+---
+
+## 11. Cloud Database Migration Script (`scripts/cloud/migrate-cloud-db.ps1`)
+
+- Runs strict read-only preflight checks (exact `-ExpectedDatabase`, direct non-pooled `FLYWAY_URL`, `sslmode=verify-full` + `DefaultJavaSSLFactory`, OBSTRIX table allow-list including `share_download_redemptions`).
+- Only executes pending Flyway migrations when `-Apply` is passed; **never** runs `flyway clean`.
+- Invokes Spring Boot in migration-only mode (`--spring.main.web-application-type=none --spring.task.scheduling.enabled=false --app.migration-only=true` with all workers, session cleanup cron, and `ADMIN_BOOTSTRAP_EMAIL` disabled) so `ObjectStorageApplication.main` calls `SpringApplication.exit(ctx, () -> 0)` and terminates cleanly with exit code `0` on success or nonzero on failure instead of hanging on `@EnableScheduling` threads.
+- **Rollout status:** `V1`–`V28` are applied and verified on Neon `obstrix` (PostgreSQL 18.7, `FLYWAY_TOTAL=28`, `FAILED=0`, migration-only auto-exit verified with code `0`).
+- **Scale-to-zero share cleanup:** Cloud profile sets `SHARE_REDEMPTION_CLEANUP_ENABLED=false` so scheduled hourly sweeps never block DB auto-suspend; `GET /api/internal/maintenance` executes bounded `FOR UPDATE SKIP LOCKED` cleanup (`SHARE_REDEMPTION_RETENTION_HOURS=168`, minimum floor `1h`, `SHARE_REDEMPTION_CLEANUP_BATCH_SIZE=500`, `SHARE_IDEMPOTENCY_REPLAY_WINDOW_MINUTES=5`).

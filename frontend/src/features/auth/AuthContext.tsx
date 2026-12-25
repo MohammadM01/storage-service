@@ -43,11 +43,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const isGuestRoute =
-    location.pathname === "/demo" || location.pathname.startsWith("/demo/");
+    location.pathname === "/demo" ||
+    location.pathname.startsWith("/demo/") ||
+    location.pathname.startsWith("/s/");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
   const lastUserIdRef = useRef<string | null>(null);
   const checkedAuthRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearSessionState = useCallback(() => {
     setUser(null);
@@ -69,17 +79,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (checkedAuthRef.current) return;
     checkedAuthRef.current = true;
-    let active = true;
     (async () => {
       try {
         const current = await fetchCurrentUser();
-        if (!active) return;
+        if (!mountedRef.current) return;
         setUser(current);
         lastUserIdRef.current = current.userId;
         setStatus("authenticated");
         void refreshCsrfToken().catch(() => {});
       } catch (err) {
-        if (!active) return;
+        if (!mountedRef.current) return;
         setUser(null);
         setStatus("unauthenticated");
         if (err instanceof ApiClientError && err.status !== 401 && err.status !== 0) {
@@ -88,9 +97,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void refreshCsrfToken().catch(() => {});
       }
     })();
-    return () => {
-      active = false;
-    };
   }, [isGuestRoute]);
 
   // Handle mid-session 401 expiration or immediate suspension revocation cleanly.

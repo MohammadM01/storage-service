@@ -79,6 +79,7 @@ public class ProblemDetailFactory {
     }
 
     private static final String PUBLIC_SHARE_PREFIX = "/api/v1/public/shares/";
+    private static final String PUBLIC_SHARE_PAGE_PREFIX = "/s/";
 
     private static String safePath(String requestUri) {
         if (requestUri == null || requestUri.isBlank()) {
@@ -89,6 +90,9 @@ public class ProblemDetailFactory {
         if (path.startsWith(PUBLIC_SHARE_PREFIX) && path.length() > PUBLIC_SHARE_PREFIX.length()) {
             // Use RFC 3986-safe marker (brackets fail URI.create and trigger /error -> 401).
             return PUBLIC_SHARE_PREFIX + "REDACTED";
+        }
+        if (path.startsWith(PUBLIC_SHARE_PAGE_PREFIX) && path.length() > PUBLIC_SHARE_PAGE_PREFIX.length()) {
+            return PUBLIC_SHARE_PAGE_PREFIX + "REDACTED";
         }
         return path;
     }

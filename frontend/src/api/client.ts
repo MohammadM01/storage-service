@@ -78,12 +78,13 @@ apiClient.interceptors.response.use(
       void refreshCsrfToken().catch(() => {});
     }
 
-    // Notify auth layer on 401 for protected endpoints (never loop on login/me bootstrap).
+    // Notify auth layer on 401 for protected endpoints (never loop on login/me bootstrap or public shares).
     if (
       apiErr.status === 401 &&
       !requestUrl.includes("/api/v1/auth/login") &&
       !requestUrl.includes("/api/v1/auth/register") &&
-      !requestUrl.includes("/api/v1/auth/me")
+      !requestUrl.includes("/api/v1/auth/me") &&
+      !requestUrl.includes("/api/v1/public/shares/")
     ) {
       onUnauthorized?.(apiErr);
     }

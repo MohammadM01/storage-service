@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Safe preflight inspection and Flyway V1-V26 migration runner for OBSTRIX cloud PostgreSQL (Neon).
+    Safe preflight inspection and Flyway migration runner for OBSTRIX cloud PostgreSQL (Neon).
 .DESCRIPTION
     1. Loads .env.cloud privately (NEVER prints passwords, keys, or connection strings).
     2. Requires direct (non-pooled) FLYWAY_URL with strict TLS (sslmode=verify-full).
@@ -86,6 +86,7 @@ public class MigrationPreflight {
         "folder_upload_batch_folders", "bulk_operations", "bulk_operation_items",
         "user_stars", "user_recent_files", "user_pinned_folders", "user_navigation_preferences",
         "upload_sessions", "upload_parts", "quota_reservations", "share_links",
+        "share_download_redemptions",
         "background_jobs", "analytics_metadata", "activity_events", "admin_audit_logs",
         "platform_storage_config"
     );
@@ -146,7 +147,7 @@ public class MigrationPreflight {
                     }
                 }
             } else {
-                System.out.println("MIGRATION_HISTORY=EMPTY (fresh schema ready for V1-V26)");
+                System.out.println("MIGRATION_HISTORY=EMPTY (fresh schema ready for Flyway migrations)");
             }
         }
     }
@@ -170,7 +171,7 @@ public class MigrationPreflight {
 }
 
 if (-not $Apply) {
-    Write-Output "PREFLIGHT_OK: Read-only check passed. Re-run with -Apply to execute Flyway V1-V26 migrations (never runs clean)."
+    Write-Output "PREFLIGHT_OK: Read-only check passed. Re-run with -Apply to execute pending Flyway migrations (never runs clean)."
     exit 0
 }
 
@@ -200,8 +201,11 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 [Environment]::SetEnvironmentVariable("MULTIPART_WORKER_ENABLED", "false", "Process")
 [Environment]::SetEnvironmentVariable("MALWARE_SCAN_WORKER_ENABLED", "false", "Process")
 [Environment]::SetEnvironmentVariable("SECURITY_MONITORING_WORKER_ENABLED", "false", "Process")
+[Environment]::SetEnvironmentVariable("RATE_LIMIT_CLEANUP_ENABLED", "false", "Process")
+[Environment]::SetEnvironmentVariable("ADMIN_BOOTSTRAP_EMAIL", "", "Process")
+[Environment]::SetEnvironmentVariable("SPRING_SESSION_JDBC_CLEANUP_CRON", "-", "Process")
 
-Write-Output "Applying Flyway V1-V26 via Spring Boot (direct TLS endpoint; no clean)..."
+Write-Output "Applying pending Flyway migrations via Spring Boot migration-only mode (direct TLS endpoint; no clean)..."
 Set-Location $backendDir
-& .\mvnw.cmd -B spring-boot:run "-Dspring-boot.run.arguments=--server.port=0 --spring.main.web-application-type=none" "-Dspring-boot.run.jvmArguments=-Xmx384m"
+& .\mvnw.cmd -B spring-boot:run "-Dspring-boot.run.arguments=--server.port=0 --spring.main.web-application-type=none --spring.task.scheduling.enabled=false --app.migration-only=true" "-Dspring-boot.run.jvmArguments=-Xmx384m"
 exit $LASTEXITCODE
