@@ -50,6 +50,9 @@ const RecentPage = lazy(() =>
 const StarredPage = lazy(() =>
   import("@/features/navigation/StarredPage").then((m) => ({ default: m.StarredPage }))
 );
+const SharedWithMePage = lazy(() =>
+  import("@/features/collaboration/SharedWithMePage").then((m) => ({ default: m.SharedWithMePage }))
+);
 const SharesPage = lazy(() =>
   import("@/features/shares/SharesPage").then((m) => ({ default: m.SharesPage }))
 );
@@ -281,6 +284,22 @@ export default function App() {
                         element={
                           <Suspense fallback={<RouteFallback />}>
                             <StarredPage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/shared-with-me"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <SharedWithMePage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/shared-with-me/folders/:folderId"
+                        element={
+                          <Suspense fallback={<RouteFallback />}>
+                            <SharedWithMePage />
                           </Suspense>
                         }
                       />

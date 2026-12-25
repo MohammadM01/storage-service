@@ -10,6 +10,7 @@ import {
   Minimize,
   X,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,7 @@ export function FilePreviewDialog({
   onIndexChange,
   onClose,
 }: FilePreviewDialogProps) {
+  const queryClient = useQueryClient();
   const item = items[currentIndex];
   const overlayRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -143,6 +145,19 @@ export function FilePreviewDialog({
         const apiErr = toApiClientError(err);
         if (apiErr.errorCode === "MALWARE_QUARANTINED" || apiErr.status === 423) {
           setErrorMessage("This file is still quarantined pending malware scanning.");
+        } else if (item.source === "shared" && (apiErr.status === 404 || apiErr.status === 403)) {
+          // Immediately clear preview state, invalidate stale shared/search caches, and close dialog.
+          setBinarySource((prev) => {
+            cleanupResources(prev);
+            return null;
+          });
+          setTextData(null);
+          setOfficeBlob(null);
+          void queryClient.invalidateQueries({ queryKey: ["shared-with-me"] });
+          void queryClient.invalidateQueries({ queryKey: ["search"] });
+          toast.error("Access to this shared file is no longer available.");
+          onClose();
+          return;
         } else if (apiErr.status === 404) {
           setErrorMessage("This file is unavailable or has been deleted.");
         } else if (apiErr.status === 403) {
@@ -154,7 +169,7 @@ export function FilePreviewDialog({
         if (!signal.aborted) setLoading(false);
       }
     },
-    [item, format, recordAccess, cleanupResources]
+    [item, format, recordAccess, cleanupResources, queryClient, onClose]
   );
 
   useEffect(() => {
@@ -289,7 +304,15 @@ export function FilePreviewDialog({
       }
       toast.success(`Downloaded ${item.displayName}`);
     } catch (err) {
-      toast.error(toApiClientError(err).message);
+      const apiErr = toApiClientError(err);
+      if (item.source === "shared" && (apiErr.status === 403 || apiErr.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ["shared-with-me"] });
+        void queryClient.invalidateQueries({ queryKey: ["search"] });
+        toast.error(apiErr.message);
+        onClose();
+        return;
+      }
+      toast.error(apiErr.message);
     }
   };
 
@@ -342,16 +365,18 @@ export function FilePreviewDialog({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => void handleDownload()}
-            className="h-8 rounded-md px-2.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:text-white"
-          >
-            <Download className="h-4 w-4 sm:mr-1.5" />
-            <span className="hidden sm:inline">Download</span>
-          </Button>
+          {item.canDownload !== false && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void handleDownload()}
+              className="h-8 rounded-md px-2.5 text-xs text-zinc-200 hover:bg-zinc-800 hover:text-white"
+            >
+              <Download className="h-4 w-4 sm:mr-1.5" />
+              <span className="hidden sm:inline">Download</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

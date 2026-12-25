@@ -38,6 +38,14 @@ export async function resolveBinaryPreviewUrl(
     };
   }
 
+  if (item.source === "shared") {
+    return {
+      url: `/api/v1/shared-with-me/files/${item.id}/preview`,
+      mode: "proxied",
+      contentType: item.contentType,
+    };
+  }
+
   const versionQuery = item.versionId ? `?versionId=${encodeURIComponent(item.versionId)}` : "";
   const renewalParam = options?.renewal
     ? `${versionQuery ? "&" : "?"}renewal=true`
@@ -100,12 +108,17 @@ export async function fetchBoundedText(
   if (options?.recordAccess) params.set("recordAccess", "true");
   const qs = params.toString() ? `?${params.toString()}` : "";
 
+  const basePath =
+    item.source === "shared"
+      ? `/api/v1/shared-with-me/files/${item.id}/preview`
+      : `/api/v1/files/${item.id}/preview${qs}`;
+
   const truncated = item.sizeBytes > maxBytes;
   const headers: Record<string, string> = {};
   if (truncated) {
     headers.Range = `bytes=0-${maxBytes - 1}`;
   }
-  const res = await apiClient.get<ArrayBuffer>(`/api/v1/files/${item.id}/preview${qs}`, {
+  const res = await apiClient.get<ArrayBuffer>(basePath, {
     responseType: "arraybuffer",
     headers,
     signal: options?.signal,
@@ -140,7 +153,12 @@ export async function fetchBoundedOfficeBlob(
   if (options?.recordAccess) params.set("recordAccess", "true");
   const qs = params.toString() ? `?${params.toString()}` : "";
 
-  const res = await apiClient.get<Blob>(`/api/v1/files/${item.id}/preview${qs}`, {
+  const officePath =
+    item.source === "shared"
+      ? `/api/v1/shared-with-me/files/${item.id}/preview`
+      : `/api/v1/files/${item.id}/preview${qs}`;
+
+  const res = await apiClient.get<Blob>(officePath, {
     responseType: "blob",
     signal: options?.signal,
   });

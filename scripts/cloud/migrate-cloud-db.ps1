@@ -86,7 +86,7 @@ public class MigrationPreflight {
         "folder_upload_batch_folders", "bulk_operations", "bulk_operation_items",
         "user_stars", "user_recent_files", "user_pinned_folders", "user_navigation_preferences",
         "upload_sessions", "upload_parts", "quota_reservations", "share_links",
-        "share_download_redemptions",
+        "share_download_redemptions", "resource_shares",
         "background_jobs", "analytics_metadata", "activity_events", "admin_audit_logs",
         "platform_storage_config"
     );

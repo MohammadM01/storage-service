@@ -25,6 +25,7 @@ import {
   Star,
   Trash2,
   UploadCloud,
+  Users,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -1294,6 +1295,18 @@ export function FilesPage() {
                               <DropdownMenuItem onClick={() => setPropsFolderId(entry.id)}>
                                 <Info className="h-4 w-4" />
                                 Properties
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  handleOpenShare({
+                                    resourceType: "FOLDER",
+                                    folderId: entry.id,
+                                    displayName: entry.displayName,
+                                  })
+                                }
+                              >
+                                <Users className="h-4 w-4" />
+                                Share
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() => openMoveDialog([{ entryType: "FOLDER", id: entry.id }], entry.displayName)}

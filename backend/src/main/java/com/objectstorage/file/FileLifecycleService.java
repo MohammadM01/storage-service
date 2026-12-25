@@ -861,6 +861,9 @@ public class FileLifecycleService {
                 ownerUserId, fileId);
 
         revokeShareLinksForFile(ownerUserId, fileId, now);
+        jdbcTemplate.update(
+                "DELETE FROM resource_shares WHERE owner_user_id = ? AND resource_type = 'FILE' AND file_id = ?",
+                ownerUserId, fileId);
 
         List<FileVersionEntity> versions = entityManager.createQuery("""
                         SELECT v FROM FileVersionEntity v
@@ -906,6 +909,16 @@ public class FileLifecycleService {
                 )
                   AND revoked_at IS NULL
                 """, Timestamp.from(now), fileId, ownerUserId);
+        jdbcTemplate.update("""
+                UPDATE resource_shares
+                SET revoked_at = GREATEST(created_at, ?),
+                    revision = revision + 1,
+                    updated_at = GREATEST(updated_at, ?)
+                WHERE owner_user_id = ?
+                  AND resource_type = 'FILE'
+                  AND file_id = ?
+                  AND revoked_at IS NULL
+                """, Timestamp.from(now), Timestamp.from(now), ownerUserId, fileId);
     }
 
     private static boolean isUniqueConstraint(Throwable ex, String constraintName) {

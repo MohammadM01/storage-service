@@ -5,6 +5,7 @@ import com.objectstorage.identity.AuthService;
 import com.objectstorage.search.SearchModels.BreadcrumbSegment;
 import com.objectstorage.search.SearchModels.FileTypeCategory;
 import com.objectstorage.search.SearchModels.ScopeFilter;
+import com.objectstorage.search.SearchModels.SearchAccessScope;
 import com.objectstorage.search.SearchModels.SearchAppliedFilters;
 import com.objectstorage.search.SearchModels.SearchFilters;
 import com.objectstorage.search.SearchModels.SearchRequest;
@@ -120,9 +121,13 @@ public class SearchService {
         boolean trgm = isPgTrgmActive();
         boolean fuzzyEligible = trgm && canUseFuzzy(parsed);
 
+        SearchAccessScope accessScope = request != null && request.accessScope() != null
+                ? request.accessScope()
+                : SearchAccessScope.MY_FILES;
+
         QueryResult result = executeSearch(
                 ownerUserId, parsed, locationFolderId, includeSubfolders,
-                sort, direction, page, size, fuzzyEligible);
+                sort, direction, page, size, fuzzyEligible, accessScope);
 
         long totalItems = result.totalItems();
         int totalPages = totalItems == 0 ? 0 : (int) Math.ceil((double) totalItems / size);
@@ -158,6 +163,10 @@ public class SearchService {
         boolean trgm = isPgTrgmActive();
         boolean fuzzyEligible = trgm && canUseFuzzy(parsed);
 
+        SearchAccessScope accessScope = request != null && request.accessScope() != null
+                ? request.accessScope()
+                : SearchAccessScope.MY_FILES;
+
         QueryResult result = executeSearch(
                 ownerUserId,
                 parsed,
@@ -167,7 +176,8 @@ public class SearchService {
                 SortDirection.DESC,
                 1,
                 limit,
-                fuzzyEligible);
+                fuzzyEligible,
+                accessScope);
 
         long tookMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
         return new SearchSuggestResponse(
@@ -188,10 +198,35 @@ public class SearchService {
                                       SortDirection direction,
                                       int page,
                                       int size,
-                                      boolean fuzzyEligible) {
+                                      boolean fuzzyEligible,
+                                      SearchAccessScope accessScope) {
         boolean wantFolders = shouldIncludeFolders(parsed);
         boolean wantFiles = shouldIncludeFiles(parsed);
         if (!wantFolders && !wantFiles) {
+            return new QueryResult(List.of(), 0L);
+        }
+
+        boolean includeOwn = accessScope == SearchAccessScope.MY_FILES
+                || accessScope == SearchAccessScope.ALL_ACCESSIBLE;
+        boolean includeShared = (accessScope == SearchAccessScope.SHARED_WITH_ME
+                || accessScope == SearchAccessScope.ALL_ACCESSIBLE)
+                && !parsed.starredOnly()
+                && !parsed.recentOnly()
+                && locationFolderId == null;
+
+        if (includeShared) {
+            Boolean eligible = jdbcTemplate.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM users
+                        WHERE user_id = ? AND account_status = 'ACTIVE'
+                          AND approval_status = 'APPROVED' AND email_verified = TRUE
+                    )
+                    """, Boolean.class, ownerUserId);
+            if (!Boolean.TRUE.equals(eligible)) {
+                includeShared = false;
+            }
+        }
+        if (!includeOwn && !includeShared) {
             return new QueryResult(List.of(), 0L);
         }
 
@@ -199,44 +234,142 @@ public class SearchService {
         String primaryText = parsed.primaryText().toLowerCase(Locale.ROOT);
         String primaryEscaped = SearchQueryParser.escapeLikePattern(primaryText);
         boolean hasText = parsed.hasTextQuery();
+        String scanPred = malwareScanEnabled
+                ? "fv.scan_status = 'CLEAN'"
+                : "fv.scan_status IN ('CLEAN', 'SKIPPED')";
 
         List<Object> params = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(2048);
+        StringBuilder sql = new StringBuilder(4096);
+        sql.append("WITH RECURSIVE ");
+        boolean needComma = false;
 
-        // 1. Recursive active folder hierarchy CTE (computed ONCE per query, cycle-safe, owner-scoped).
-        sql.append("""
-                WITH RECURSIVE active_folders AS (
-                    SELECT f.folder_id, f.parent_folder_id, f.display_name, f.normalized_name,
-                           f.created_at, f.updated_at, f.lock_version,
-                           ARRAY[f.folder_id] AS path_ids,
-                           ARRAY[f.display_name] AS path_names,
-                           1 AS depth
-                    FROM folders f
-                    WHERE f.owner_user_id = ?
-                      AND f.parent_folder_id IS NULL
-                      AND f.folder_state = 'ACTIVE'
-                    UNION ALL
-                    SELECT c.folder_id, c.parent_folder_id, c.display_name, c.normalized_name,
-                           c.created_at, c.updated_at, c.lock_version,
-                           af.path_ids || c.folder_id,
-                           af.path_names || c.display_name,
-                           af.depth + 1
-                    FROM folders c
-                    JOIN active_folders af ON c.parent_folder_id = af.folder_id
-                    WHERE c.owner_user_id = ?
-                      AND c.folder_state = 'ACTIVE'
-                      AND af.depth < ?
-                      AND NOT (c.folder_id = ANY(af.path_ids))
-                ),
-                candidates AS (
-                """);
-        params.add(ownerUserId);
-        params.add(ownerUserId);
-        params.add(maxDepth);
+        if (includeOwn) {
+            needComma = true;
+            // 1. Recursive active folder hierarchy CTE (computed ONCE per query, cycle-safe, owner-scoped).
+            sql.append("""
+                    active_folders AS (
+                        SELECT f.folder_id, f.parent_folder_id, f.display_name, f.normalized_name,
+                               f.created_at, f.updated_at, f.lock_version,
+                               ARRAY[f.folder_id] AS path_ids,
+                               ARRAY[f.display_name] AS path_names,
+                               1 AS depth
+                        FROM folders f
+                        WHERE f.owner_user_id = ?
+                          AND f.parent_folder_id IS NULL
+                          AND f.folder_state = 'ACTIVE'
+                        UNION ALL
+                        SELECT c.folder_id, c.parent_folder_id, c.display_name, c.normalized_name,
+                               c.created_at, c.updated_at, c.lock_version,
+                               af.path_ids || c.folder_id,
+                               af.path_names || c.display_name,
+                               af.depth + 1
+                        FROM folders c
+                        JOIN active_folders af ON c.parent_folder_id = af.folder_id
+                        WHERE c.owner_user_id = ?
+                          AND c.folder_state = 'ACTIVE'
+                          AND af.depth < ?
+                          AND NOT (c.folder_id = ANY(af.path_ids))
+                    )
+                    """);
+            params.add(ownerUserId);
+            params.add(ownerUserId);
+            params.add(maxDepth);
+        }
+
+        if (includeShared) {
+            if (needComma) {
+                sql.append(",\n");
+            }
+            needComma = true;
+            // 2. Shared folder validity + downward expansion strictly inside authorized shared boundaries.
+            // Private ancestors above the shared root NEVER enter path_ids or path_names.
+            sql.append("""
+                    shared_anc_check AS (
+                        SELECT f.folder_id, f.owner_user_id, f.parent_folder_id,
+                               ARRAY[f.folder_id] AS visited, 0 AS depth
+                        FROM folders f
+                        WHERE f.folder_state = 'ACTIVE'
+                          AND f.folder_id IN (
+                              SELECT rs.folder_id FROM resource_shares rs
+                              WHERE rs.recipient_user_id = ? AND rs.resource_type = 'FOLDER' AND rs.revoked_at IS NULL
+                              UNION
+                              SELECT fi.folder_id FROM resource_shares rs
+                              JOIN files fi ON fi.file_id = rs.file_id
+                              WHERE rs.recipient_user_id = ? AND rs.resource_type = 'FILE' AND rs.revoked_at IS NULL
+                                AND fi.folder_id IS NOT NULL
+                          )
+                        UNION ALL
+                        SELECT p.folder_id, p.owner_user_id, p.parent_folder_id,
+                               a.visited || p.folder_id, a.depth + 1
+                        FROM folders p
+                        JOIN shared_anc_check a
+                          ON p.folder_id = a.parent_folder_id AND p.owner_user_id = a.owner_user_id
+                        WHERE p.folder_state = 'ACTIVE'
+                          AND a.depth < ?
+                          AND NOT (p.folder_id = ANY(a.visited))
+                    ),
+                    valid_shared_folder_chain AS (
+                        SELECT a.visited[1] AS leaf_folder_id
+                        FROM shared_anc_check a
+                        GROUP BY a.visited[1]
+                        HAVING BOOL_OR(a.parent_folder_id IS NULL)
+                    ),
+                    shared_tree_raw AS (
+                        SELECT f.folder_id, f.owner_user_id, u.email AS owner_email, f.parent_folder_id,
+                               f.display_name, f.normalized_name, f.created_at, f.updated_at,
+                               rs.permission AS eff_permission,
+                               ARRAY[f.folder_id] AS path_ids,
+                               ARRAY[f.display_name] AS path_names,
+                               1 AS depth
+                        FROM resource_shares rs
+                        JOIN valid_shared_folder_chain vsc ON vsc.leaf_folder_id = rs.folder_id
+                        JOIN folders f ON f.folder_id = rs.folder_id AND f.owner_user_id = rs.owner_user_id AND f.folder_state = 'ACTIVE'
+                        JOIN users u ON u.user_id = rs.owner_user_id
+                            AND u.account_status = 'ACTIVE' AND u.approval_status = 'APPROVED' AND u.email_verified = TRUE
+                        WHERE rs.recipient_user_id = ?
+                          AND rs.resource_type = 'FOLDER'
+                          AND rs.revoked_at IS NULL
+                        UNION ALL
+                        SELECT c.folder_id, c.owner_user_id, st.owner_email, c.parent_folder_id,
+                               c.display_name, c.normalized_name, c.created_at, c.updated_at,
+                               CASE WHEN st.eff_permission = 'DOWNLOADER' OR drs.permission = 'DOWNLOADER'
+                                    THEN 'DOWNLOADER' ELSE 'VIEWER' END AS eff_permission,
+                               st.path_ids || c.folder_id,
+                               st.path_names || c.display_name,
+                               st.depth + 1
+                        FROM folders c
+                        JOIN shared_tree_raw st ON c.parent_folder_id = st.folder_id AND c.owner_user_id = st.owner_user_id
+                        LEFT JOIN resource_shares drs
+                          ON drs.resource_type = 'FOLDER' AND drs.folder_id = c.folder_id
+                         AND drs.owner_user_id = c.owner_user_id AND drs.recipient_user_id = ? AND drs.revoked_at IS NULL
+                        WHERE c.folder_state = 'ACTIVE'
+                          AND st.depth < ?
+                          AND NOT (c.folder_id = ANY(st.path_ids))
+                    ),
+                    shared_folders AS (
+                        SELECT DISTINCT ON (folder_id)
+                               folder_id, owner_user_id, owner_email, display_name, normalized_name,
+                               created_at, updated_at,
+                               CASE WHEN MAX(CASE WHEN eff_permission = 'DOWNLOADER' THEN 1 ELSE 0 END) OVER (PARTITION BY folder_id) = 1
+                                    THEN 'DOWNLOADER' ELSE 'VIEWER' END AS eff_permission,
+                               path_ids, path_names, depth
+                        FROM shared_tree_raw
+                        ORDER BY folder_id, depth DESC
+                    )
+                    """);
+            params.add(ownerUserId);
+            params.add(ownerUserId);
+            params.add(maxDepth);
+            params.add(ownerUserId);
+            params.add(ownerUserId);
+            params.add(maxDepth);
+        }
+
+        sql.append(",\ncandidates AS (\n");
 
         boolean addedBranch = false;
 
-        if (wantFolders) {
+        if (includeOwn && wantFolders) {
             addedBranch = true;
             sql.append("""
                     SELECT af.folder_id AS item_id,
@@ -256,7 +389,10 @@ public class SearchService {
                            NULL::text AS sha256,
                            NULL::uuid AS version_id,
                            NULL::integer AS version_number,
-                           af.lock_version AS lock_version
+                           af.lock_version AS lock_version,
+                           FALSE AS is_shared,
+                           'OWNER'::text AS permission,
+                           NULL::text AS owner_email
                     FROM active_folders af
                     LEFT JOIN user_stars st
                       ON st.user_id = ? AND st.item_type = 'FOLDER' AND st.item_id = af.folder_id
@@ -288,10 +424,11 @@ public class SearchService {
             appendTextPredicates(sql, params, "af.normalized_name", parsed, fuzzyEligible);
         }
 
-        if (wantFiles) {
+        if (includeOwn && wantFiles) {
             if (addedBranch) {
                 sql.append("\n UNION ALL \n");
             }
+            addedBranch = true;
             sql.append("""
                     SELECT f.file_id AS item_id,
                            'FILE'::text AS item_type,
@@ -310,7 +447,10 @@ public class SearchService {
                            fv.sha256_hex AS sha256,
                            fv.version_id AS version_id,
                            fv.version_number AS version_number,
-                           f.lock_version AS lock_version
+                           f.lock_version AS lock_version,
+                           FALSE AS is_shared,
+                           'OWNER'::text AS permission,
+                           NULL::text AS owner_email
                     FROM files f
                     LEFT JOIN active_folders af ON f.folder_id = af.folder_id
                     JOIN file_versions fv
@@ -363,6 +503,117 @@ public class SearchService {
                     sql.append(" AND f.folder_id = ? ");
                     params.add(locationFolderId);
                 }
+            }
+            appendFileTypePredicate(sql, parsed.fileType());
+            appendTextPredicates(sql, params, "lower(f.display_name)", parsed, fuzzyEligible);
+        }
+
+        if (includeShared && wantFolders) {
+            if (addedBranch) {
+                sql.append("\n UNION ALL \n");
+            }
+            addedBranch = true;
+            sql.append("""
+                    SELECT sf.folder_id AS item_id,
+                           'FOLDER'::text AS item_type,
+                           sf.display_name AS display_name,
+                           sf.normalized_name AS lower_name,
+                           'inode/directory'::text AS content_type,
+                           NULL::bigint AS size_bytes,
+                           sf.updated_at AS updated_at,
+                           sf.created_at AS created_at,
+                           CASE WHEN sf.depth > 1 THEN sf.path_ids[sf.depth - 1] ELSE NULL END AS parent_folder_id,
+                           CASE WHEN sf.depth > 1 THEN sf.path_names[sf.depth - 1] ELSE NULL END AS parent_folder_name,
+                           CASE WHEN sf.depth > 1 THEN sf.path_ids[1:(sf.depth - 1)] ELSE ARRAY[]::uuid[] END AS path_ids,
+                           CASE WHEN sf.depth > 1 THEN sf.path_names[1:(sf.depth - 1)] ELSE ARRAY[]::text[] END AS path_names,
+                           FALSE AS is_starred,
+                           NULL::timestamptz AS last_accessed_at,
+                           NULL::text AS sha256,
+                           NULL::uuid AS version_id,
+                           NULL::integer AS version_number,
+                           0::bigint AS lock_version,
+                           TRUE AS is_shared,
+                           sf.eff_permission AS permission,
+                           sf.owner_email AS owner_email
+                    FROM shared_folders sf
+                    WHERE 1 = 1
+                    """);
+            if (parsed.modifiedFromInclusive() != null) {
+                sql.append(" AND sf.updated_at >= ? ");
+                params.add(Timestamp.from(parsed.modifiedFromInclusive()));
+            }
+            if (parsed.modifiedToExclusive() != null) {
+                sql.append(" AND sf.updated_at < ? ");
+                params.add(Timestamp.from(parsed.modifiedToExclusive()));
+            }
+            appendTextPredicates(sql, params, "sf.normalized_name", parsed, fuzzyEligible);
+        }
+
+        if (includeShared && wantFiles) {
+            if (addedBranch) {
+                sql.append("\n UNION ALL \n");
+            }
+            addedBranch = true;
+            // Inherited + direct shared files deduplicated cleanly; private parent IDs/names strictly redacted.
+            sql.append("""
+                    SELECT f.file_id AS item_id,
+                           'FILE'::text AS item_type,
+                           f.display_name AS display_name,
+                           lower(f.display_name) AS lower_name,
+                           fv.content_type AS content_type,
+                           fv.size_bytes AS size_bytes,
+                           f.updated_at AS updated_at,
+                           f.created_at AS created_at,
+                           CASE WHEN sf.folder_id IS NOT NULL THEN f.folder_id ELSE NULL END AS parent_folder_id,
+                           CASE WHEN sf.folder_id IS NOT NULL THEN sf.display_name ELSE NULL END AS parent_folder_name,
+                           COALESCE(sf.path_ids, ARRAY[]::uuid[]) AS path_ids,
+                           COALESCE(sf.path_names, ARRAY[]::text[]) AS path_names,
+                           FALSE AS is_starred,
+                           NULL::timestamptz AS last_accessed_at,
+                           NULL::text AS sha256,
+                           NULL::uuid AS version_id,
+                           NULL::integer AS version_number,
+                           0::bigint AS lock_version,
+                           TRUE AS is_shared,
+                           CASE WHEN drs.permission = 'DOWNLOADER' OR sf.eff_permission = 'DOWNLOADER'
+                                THEN 'DOWNLOADER' ELSE 'VIEWER' END AS permission,
+                           u.email AS owner_email
+                    FROM files f
+                    JOIN file_versions fv
+                      ON fv.file_id = f.file_id AND fv.owner_user_id = f.owner_user_id
+                     AND fv.version_state = 'ACTIVE' AND %s
+                    JOIN users u ON u.user_id = f.owner_user_id
+                        AND u.account_status = 'ACTIVE' AND u.approval_status = 'APPROVED' AND u.email_verified = TRUE
+                    LEFT JOIN shared_folders sf ON sf.folder_id = f.folder_id
+                    LEFT JOIN resource_shares drs
+                      ON drs.resource_type = 'FILE' AND drs.file_id = f.file_id
+                     AND drs.owner_user_id = f.owner_user_id AND drs.recipient_user_id = ? AND drs.revoked_at IS NULL
+                    LEFT JOIN valid_shared_folder_chain vsc ON vsc.leaf_folder_id = f.folder_id
+                    WHERE f.file_state = 'ACTIVE'
+                      AND f.owner_user_id <> ?
+                      AND (
+                          sf.folder_id IS NOT NULL
+                          OR (drs.share_id IS NOT NULL AND (f.folder_id IS NULL OR vsc.leaf_folder_id IS NOT NULL))
+                      )
+                    """.formatted(scanPred));
+            params.add(ownerUserId);
+            params.add(ownerUserId);
+
+            if (parsed.minSizeBytes() != null) {
+                sql.append(" AND fv.size_bytes >= ? ");
+                params.add(parsed.minSizeBytes());
+            }
+            if (parsed.maxSizeBytes() != null) {
+                sql.append(" AND fv.size_bytes <= ? ");
+                params.add(parsed.maxSizeBytes());
+            }
+            if (parsed.modifiedFromInclusive() != null) {
+                sql.append(" AND f.updated_at >= ? ");
+                params.add(Timestamp.from(parsed.modifiedFromInclusive()));
+            }
+            if (parsed.modifiedToExclusive() != null) {
+                sql.append(" AND f.updated_at < ? ");
+                params.add(Timestamp.from(parsed.modifiedToExclusive()));
             }
             appendFileTypePredicate(sql, parsed.fileType());
             appendTextPredicates(sql, params, "lower(f.display_name)", parsed, fuzzyEligible);
@@ -424,7 +675,10 @@ public class SearchService {
                     versionNumber,
                     rs.getLong("lock_version"),
                     rs.getInt("rel_score"),
-                    rs.getString("match_kind"));
+                    rs.getString("match_kind"),
+                    rs.getBoolean("is_shared"),
+                    rs.getString("permission"),
+                    rs.getString("owner_email"));
         }, params.toArray());
 
         return new QueryResult(items, totalHolder[0]);

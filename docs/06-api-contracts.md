@@ -595,3 +595,21 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 **Version pinning behavior:** Creating a new version of a shared file does **not** move existing share links to the new version — links remain pinned to their immutable `file_version_id` (`ACTIVE` or `SUPERSEDED`) until expired, revoked, deleted, or pruned past the 5-version retention cap.
 
 **Maintenance cleanup:** `GET /api/internal/maintenance` invokes `ShareService.cleanupOldRedemptionsBatch()` and includes `expiredShareRedemptionsDeleted` in its JSON report.
+
+### Private User-to-User Sharing & Shared with Me (`PrivateShareController` & `SharedWithMeController`, Phase 20.1 — live on Neon `V29`)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/private-shares` | Session *(CSRF, `30/min`)* | Owner invites `1..20` exact normalized emails to an active owned `FILE` or `FOLDER` (`VIEWER` or `DOWNLOADER`, optional `message <= 280` chars). Returns generic `PROCESSED` outcome for unknown, suspended, unverified, pending-deletion, and duplicate recipients (anti-enumeration); `SELF_NOT_ALLOWED` for self. |
+| `GET` | `/api/v1/private-shares/resource/{resourceType}/{resourceId}` | Session *(Owner only)* | Lists active direct collaborators, owner identity, and whether inherited parent folder grants apply (`DIRECT` / `DIRECT_AND_INHERITED`). |
+| `PATCH` | `/api/v1/private-shares/{shareId}` | Session *(CSRF, `60/min`)* | Owner changes direct permission (`VIEWER` / `DOWNLOADER`), bumping `revision`. |
+| `DELETE` | `/api/v1/private-shares/{shareId}` | Session *(CSRF, `60/min`)* | Owner revokes direct grant; response reports `{ stillHasInheritedAccess, inheritedPermission }`. |
+| `GET` | `/api/v1/shared-with-me` | Session *(`120/min`)* | Paginated root-level direct shares (excludes inherited descendants from root clutter). Supports `q`, `type`, `sort`, `page`, `size`. |
+| `GET` | `/api/v1/shared-with-me/folders/{folderId}` | Session *(`120/min`)* | Lists authorized shared folder contents. Breadcrumbs start strictly at the caller's authorized shared root (private ancestors are never exposed). |
+| `GET` | `/api/v1/shared-with-me/files/{fileId}` | Session *(`120/min`)* | Authorized shared file metadata (zero bucket name or object key leaked). |
+| `GET` | `/api/v1/shared-with-me/files/{fileId}/preview` | Session *(`120/min`)* | Sandboxed streaming preview (`CSP: default-src 'none'; sandbox`, `no-store`, `no-referrer`, `nosniff`) with RFC 9110 `Range` (`206`/`416`). Allowed for `VIEWER` & `DOWNLOADER`. |
+| `POST` | `/api/v1/shared-with-me/files/{fileId}/download` | Session *(CSRF, `60/min`)* | Strictly `DOWNLOADER` (`403 SHARED_DOWNLOAD_FORBIDDEN` for `VIEWER`). Returns short-lived direct SigV4 GET (`<= 120s`) or `{ mode: "PROXY", downloadUrl: ".../stream" }`. |
+| `GET` | `/api/v1/shared-with-me/files/{fileId}/stream` | Session *(`60/min`)* | Strictly `DOWNLOADER`. Streams attachment with zero DB tx held during transfer. |
+| `DELETE` | `/api/v1/shared-with-me/{shareId}/leave` | Session *(CSRF, `120/min`)* | Recipient leaves their own direct grant (never removes inherited parent grants; reports if inherited access remains). |
+
+- **Search integration (`POST /api/v1/search`):** Optional `accessScope`: `MY_FILES` *(default, strictly owner-only)*, `SHARED_WITH_ME`, or `ALL_ACCESSIBLE`. Shared results redact private ancestor breadcrumbs outside the authorized shared root and never expose owner stars/recent activity.
+- **Role boundary:** `ADMIN` grants zero implicit access to private user files. Browser-rendered preview content cannot be guaranteed impossible to copy.

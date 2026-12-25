@@ -33,6 +33,12 @@ public final class SearchModels {
         FOLDERS
     }
 
+    public enum SearchAccessScope {
+        MY_FILES,
+        SHARED_WITH_ME,
+        ALL_ACCESSIBLE
+    }
+
     public enum SortField {
         RELEVANCE,
         NAME,
@@ -80,22 +86,24 @@ public final class SearchModels {
             SortField sort,
             SortDirection direction,
             Integer page,
-            Integer size
+            Integer size,
+            SearchAccessScope accessScope
     ) {
         @Override
         public String toString() {
-            return "SearchRequest{query=[REDACTED], sort=" + sort + ", page=" + page + ", size=" + size + "}";
+            return "SearchRequest{query=[REDACTED], sort=" + sort + ", page=" + page + ", size=" + size + ", accessScope=" + accessScope + "}";
         }
     }
 
     public record SuggestRequest(
             String query,
             UUID currentFolderId,
-            Integer limit
+            Integer limit,
+            SearchAccessScope accessScope
     ) {
         @Override
         public String toString() {
-            return "SuggestRequest{query=[REDACTED], limit=" + limit + "}";
+            return "SuggestRequest{query=[REDACTED], limit=" + limit + ", accessScope=" + accessScope + "}";
         }
     }
 
@@ -122,7 +130,10 @@ public final class SearchModels {
             Integer versionNumber,
             long lockVersion,
             int score,
-            String matchKind // EXACT | STEM | PREFIX | WORD | SUBSTRING | FUZZY | FILTER
+            String matchKind, // EXACT | STEM | PREFIX | WORD | SUBSTRING | FUZZY | FILTER
+            boolean shared,
+            String permission, // OWNER | VIEWER | DOWNLOADER
+            String ownerEmail
     ) {
     }
 

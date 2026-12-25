@@ -8,7 +8,7 @@ export type PreviewFormat =
   | "xlsx"
   | "unsupported";
 
-export type PreviewSourceKind = "cloud" | "guest";
+export type PreviewSourceKind = "cloud" | "guest" | "shared";
 
 export interface PreviewItem {
   id: string;
@@ -20,9 +20,11 @@ export interface PreviewItem {
   versionId?: string;
   versionNumber?: number;
   source: PreviewSourceKind;
+  /** False hides download button for view-only shared files (backend enforces 403). */
+  canDownload?: boolean;
   /** Only populated for browser-local guest demo files. */
   getBlob?: () => Promise<Blob | null>;
-  /** Optional download handler override (used by guest demo & historical versions). */
+  /** Optional download handler override (used by guest demo, shared files & historical versions). */
   onDownload?: () => Promise<void> | void;
 }
 

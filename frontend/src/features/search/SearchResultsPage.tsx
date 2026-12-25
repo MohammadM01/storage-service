@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/features/auth/AuthContext";
+import { triggerSharedFileDownload } from "@/features/collaboration/api";
 import { downloadFileContent } from "@/features/files/api";
 import { FileTypeIcon } from "@/features/files/FileTypeIcon";
 import { starItem, unstarItem } from "@/features/navigation/api";
@@ -39,6 +40,7 @@ import {
 } from "./searchSyntax";
 import {
   FILE_TYPE_LABELS,
+  type SearchAccessScope,
   type SearchFileTypeCategory,
   type SearchFilters,
   type SearchNavigationState,
@@ -88,6 +90,7 @@ export function SearchResultsPage() {
     initialState.direction ?? (sort === "NAME" ? "ASC" : "DESC")
   );
   const [page, setPage] = useState(1);
+  const [accessScope, setAccessScope] = useState<SearchAccessScope>("MY_FILES");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [showFilters, setShowFilters] = useState(false);
 
@@ -125,8 +128,8 @@ export function SearchResultsPage() {
   }, [inputQuery, committedQuery, accountKey]);
 
   const queryKey = useMemo(
-    () => ["search", accountKey, committedQuery, filters, sort, direction, page] as const,
-    [accountKey, committedQuery, filters, sort, direction, page]
+    () => ["search", accountKey, accessScope, committedQuery, filters, sort, direction, page] as const,
+    [accountKey, accessScope, committedQuery, filters, sort, direction, page]
   );
 
   const searchQuery = useQuery({
@@ -135,6 +138,7 @@ export function SearchResultsPage() {
       searchWorkspace({
         query: committedQuery,
         filters,
+        accessScope,
         sort,
         direction,
         page,
@@ -142,7 +146,8 @@ export function SearchResultsPage() {
         signal,
       }),
     staleTime: 15_000,
-    placeholderData: (prev) => prev,
+    refetchOnWindowFocus: accessScope !== "MY_FILES",
+    placeholderData: (prev) => (accessScope === "MY_FILES" ? prev : undefined),
   });
 
   const highlightTerms = useMemo(() => extractHighlightTerms(committedQuery), [committedQuery]);
@@ -220,10 +225,35 @@ export function SearchResultsPage() {
   const handleOpenPreview = useCallback(
     (target: SearchResultItem) => {
       if (target.itemType === "FOLDER") {
-        navigate(`/folders/${target.id}`);
+        navigate(target.shared ? `/shared-with-me/folders/${target.id}` : `/folders/${target.id}`);
         return;
       }
-      const files = items.filter((i) => i.itemType === "FILE");
+      if (target.shared) {
+        const canDownload = target.permission === "DOWNLOADER";
+        openPreview(
+          [
+            {
+              id: target.id,
+              displayName: target.displayName,
+              contentType: target.contentType,
+              sizeBytes: target.sizeBytes ?? 0,
+              updatedAt: target.updatedAt ?? undefined,
+              source: "shared",
+              canDownload,
+              onDownload: canDownload
+                ? async () => {
+                    await triggerSharedFileDownload(target.id, target.displayName);
+                    toast.success(`Downloaded ${target.displayName}`);
+                  }
+                : undefined,
+            },
+          ],
+          0,
+          { recordAccess: false }
+        );
+        return;
+      }
+      const files = items.filter((i) => i.itemType === "FILE" && !i.shared);
       const idx = files.findIndex((f) => f.id === target.id);
       openPreview(
         files.map((f) => ({
@@ -244,11 +274,23 @@ export function SearchResultsPage() {
   );
 
   const handleOpenLocation = (item: SearchResultItem) => {
+    if (item.shared) {
+      navigate(
+        item.parentFolderId
+          ? `/shared-with-me/folders/${item.parentFolderId}`
+          : "/shared-with-me"
+      );
+      return;
+    }
     const targetFolder = item.itemType === "FOLDER" ? item.parentFolderId : item.parentFolderId;
     navigate(targetFolder ? `/folders/${targetFolder}` : "/");
   };
 
   const handleToggleStar = async (item: SearchResultItem) => {
+    if (item.shared) {
+      toast.info("Starring shared items is not available yet.");
+      return;
+    }
     try {
       if (item.starred) await unstarItem(item.itemType, item.id);
       else await starItem(item.itemType, item.id);
@@ -262,6 +304,24 @@ export function SearchResultsPage() {
 
   const handleDownload = async (item: SearchResultItem) => {
     if (item.itemType !== "FILE") return;
+    if (item.shared) {
+      if (item.permission !== "DOWNLOADER") {
+        toast.error("Your access level is view-only. Downloading is not permitted.");
+        return;
+      }
+      try {
+        await triggerSharedFileDownload(item.id, item.displayName);
+        toast.success(`Downloaded ${item.displayName}`);
+      } catch (err) {
+        const apiErr = toApiClientError(err);
+        if (apiErr.status === 403 || apiErr.status === 404) {
+          void queryClient.invalidateQueries({ queryKey: ["search"] });
+          void queryClient.invalidateQueries({ queryKey: ["shared-with-me"] });
+        }
+        toast.error(apiErr.message);
+      }
+      return;
+    }
     try {
       await downloadFileContent(item.id, item.displayName);
       toast.success(`Downloaded ${item.displayName}`);
@@ -280,7 +340,37 @@ export function SearchResultsPage() {
             Global search across your active files and nested folders. Queries stay out of URLs.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Search access scope"
+            className="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs"
+          >
+            {(
+              [
+                { value: "MY_FILES", label: "My Files" },
+                { value: "SHARED_WITH_ME", label: "Shared with me" },
+                { value: "ALL_ACCESSIBLE", label: "All accessible" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  setAccessScope(opt.value);
+                  setPage(1);
+                }}
+                className={cn(
+                  "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
+                  accessScope === opt.value
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <Button
             type="button"
             variant={showFilters ? "secondary" : "outline"}
@@ -634,6 +724,11 @@ export function SearchResultsPage() {
                       <span className="truncate text-sm font-medium text-foreground">
                         {highlightSearchMatch(item.displayName, highlightTerms)}
                       </span>
+                      {item.shared && (
+                        <Badge variant="outline" className="h-4 px-1.5 text-[9px] text-brand-turquoise border-brand-turquoise/40">
+                          Shared · {item.permission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+                        </Badge>
+                      )}
                       {item.matchKind === "FUZZY" && (
                         <Badge variant="outline" className="h-4 px-1 text-[9px] text-muted-foreground">
                           Similar
@@ -654,16 +749,18 @@ export function SearchResultsPage() {
                     {item.updatedAt ? formatRelativeDate(item.updatedAt) : "—"}
                   </span>
                   <div className="flex items-center gap-0.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      aria-label={item.starred ? "Remove star" : "Star item"}
-                      onClick={() => void handleToggleStar(item)}
-                    >
-                      <Star className={cn("h-4 w-4", item.starred && "fill-amber-400 text-amber-400")} />
-                    </Button>
+                    {!item.shared && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={item.starred ? "Remove star" : "Star item"}
+                        onClick={() => void handleToggleStar(item)}
+                      >
+                        <Star className={cn("h-4 w-4", item.starred && "fill-amber-400 text-amber-400")} />
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -686,16 +783,18 @@ export function SearchResultsPage() {
                         >
                           <Eye className="h-4 w-4" />
                         </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
-                          aria-label="Download file"
-                          onClick={() => void handleDownload(item)}
-                        >
-                          <Download className="h-4 w-4" />
-                        </Button>
+                        {(!item.shared || item.permission === "DOWNLOADER") && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label="Download file"
+                            onClick={() => void handleDownload(item)}
+                          >
+                            <Download className="h-4 w-4" />
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>

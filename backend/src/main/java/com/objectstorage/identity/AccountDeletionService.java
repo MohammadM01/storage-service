@@ -254,6 +254,9 @@ public class AccountDeletionService {
             int sharesRevoked = jdbcTemplate.update(
                     "UPDATE share_links SET revoked_at = ? WHERE owner_user_id = ? AND revoked_at IS NULL",
                     ts, userId);
+            jdbcTemplate.update(
+                    "UPDATE resource_shares SET revoked_at = GREATEST(created_at, ?), revision = revision + 1, updated_at = GREATEST(updated_at, ?) WHERE owner_user_id = ? AND revoked_at IS NULL",
+                    ts, ts, userId);
             int uploadsCancelled = cancelActiveUploads(userId, ts, "ACCOUNT_DELETION_REQUESTED");
             cancelActiveBulkOperations(userId, ts, "ACCOUNT_DELETION_REQUESTED");
 
@@ -682,6 +685,9 @@ public class AccountDeletionService {
             jdbcTemplate.update(
                     "UPDATE share_links SET revoked_at = ? WHERE owner_user_id = ? AND revoked_at IS NULL",
                     ts, ownerUserId);
+            jdbcTemplate.update(
+                    "UPDATE resource_shares SET revoked_at = GREATEST(created_at, ?), revision = revision + 1, updated_at = GREATEST(updated_at, ?) WHERE owner_user_id = ? AND revoked_at IS NULL",
+                    ts, ts, ownerUserId);
 
             // Move all non-terminal owned versions to PENDING_CLEANUP and enqueue OBJECT_CLEANUP jobs.
             List<Map<String, Object>> versions = jdbcTemplate.queryForList("""
@@ -813,6 +819,8 @@ public class AccountDeletionService {
             jdbcTemplate.update("DELETE FROM user_navigation_preferences WHERE user_id = ?", uid);
             jdbcTemplate.update("DELETE FROM folder_upload_batches WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("DELETE FROM bulk_operations WHERE owner_user_id = ?", uid);
+            // Remove all private collaboration grants owned by or shared with this purged user.
+            jdbcTemplate.update("DELETE FROM resource_shares WHERE owner_user_id = ? OR recipient_user_id = ?", uid, uid);
             jdbcTemplate.update("UPDATE upload_sessions SET destination_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE files SET folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE folders SET parent_folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);

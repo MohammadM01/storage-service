@@ -22,6 +22,7 @@ import {
   Trash2,
   Upload,
   UploadCloud,
+  Users,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -269,6 +270,7 @@ function SidebarContent({
           {renderNavItem("/", "My Files", FolderOpen, { end: true })}
           {renderNavItem("/recent", "Recent", Clock)}
           {renderNavItem("/starred", "Starred", Star)}
+          {renderNavItem("/shared-with-me", "Shared with me", Users)}
           {renderNavItem("/activity", "My Activity", Activity)}
           {uploadCount > 0 && (
             <button

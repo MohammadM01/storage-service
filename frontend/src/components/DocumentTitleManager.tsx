@@ -15,6 +15,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/": "My Files · OBSTRIX",
   "/recent": "Recent · OBSTRIX",
   "/starred": "Starred · OBSTRIX",
+  "/shared-with-me": "Shared with me · OBSTRIX",
   "/activity": "Activity · OBSTRIX",
   "/shares": "Shared Links · OBSTRIX",
   "/trash": "Recycle Bin · OBSTRIX",
@@ -41,6 +42,9 @@ function resolveRouteTitle(pathname: string): string {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   if (normalized.startsWith("/s/")) {
     return "Shared File · OBSTRIX";
+  }
+  if (normalized.startsWith("/shared-with-me/folders/")) {
+    return "Shared Folder · OBSTRIX";
   }
   if (Object.prototype.hasOwnProperty.call(ROUTE_TITLES, normalized)) {
     return ROUTE_TITLES[normalized];

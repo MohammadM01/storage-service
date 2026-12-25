@@ -298,3 +298,8 @@ flowchart LR
   3. **Direct browser HTTPS storage endpoint (Phase 3+)** must match the signed `Host`/scheme and enforce strict CORS without exposing admin UIs.
   4. **Initial rate-limit & verification defaults (`RD-03`, `RD-04`)** are unmeasured assumptions — tune against real load tests once built.
   5. **Budget VPS disk mismatch:** Lower configurable quotas or attach external storage if a `40–80 GB` SSD cannot fit retained + overhead + DB + OS headroom.
+
+## Phase 20.1 Addendum — Private Collaboration & Shared with Me Architecture (`V29` pending Neon)
+- Kept strictly separate from Phase 19 anonymous public `share_links` inside `com.objectstorage.sharing` (`ResourceAccessService`, `PrivateShareService`, `PrivateShareController`, `SharedWithMeController`), maintaining an acyclic modular-monolith dependency DAG.
+- Uses bounded cycle-safe recursive PostgreSQL CTEs (`maxDepth=50`) instead of materialized descendant grant rows so folder moves stay metadata-only and permission revocations apply immediately.
+- Search integrates via optional `accessScope` (`MY_FILES` default, `SHARED_WITH_ME`, `ALL_ACCESSIBLE`) querying `resource_shares` directly in SQL with private-ancestor redaction and zero N+1.

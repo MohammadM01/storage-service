@@ -299,6 +299,10 @@ npm run typecheck; npm run lint; npm run build
 - **Unfinished areas:** CI/CD pipelines, off-host backup automation, and public cloud deployment remain unimplemented.
 - **S3 compatibility scope:** Verified locally against SeaweedFS `4.58` and AWS SDK for Java v2 `2.61.4`; other S3 providers should be integration-tested before switching.
 
+## Current Collaboration Note (Phase 20.1)
+
+Private user-to-user sharing (`VIEWER` and `DOWNLOADER` roles), folder permission inheritance with private-ancestor redaction, `/shared-with-me`, two-tab `ShareDialog` (`Share with people` + `Share via link`), and scoped global search (`MY_FILES`, `SHARED_WITH_ME`, `ALL_ACCESSIBLE`) are implemented and live on Neon `obstrix` with Flyway `V29__add_private_resource_sharing.sql`.
+
 ---
 
 ## License

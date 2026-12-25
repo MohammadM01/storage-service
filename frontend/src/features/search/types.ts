@@ -11,6 +11,7 @@ export type SearchFileTypeCategory =
   | "OTHER";
 
 export type SearchScopeFilter = "ALL" | "FILES" | "FOLDERS";
+export type SearchAccessScope = "MY_FILES" | "SHARED_WITH_ME" | "ALL_ACCESSIBLE";
 export type SearchSortField = "RELEVANCE" | "NAME" | "SIZE" | "MODIFIED";
 export type SearchSortDirection = "ASC" | "DESC";
 
@@ -54,6 +55,9 @@ export interface SearchResultItem {
   lockVersion: number;
   score: number;
   matchKind: "EXACT" | "STEM" | "PREFIX" | "WORD" | "SUBSTRING" | "FUZZY" | "FILTER";
+  shared?: boolean;
+  permission?: "OWNER" | "VIEWER" | "DOWNLOADER";
+  ownerEmail?: string | null;
 }
 
 export interface SearchAppliedFilters {

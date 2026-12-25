@@ -96,6 +96,7 @@ class V27ToV28MigrationCompatibilityTest {
         Flyway flywayV28 = Flyway.configure()
                 .dataSource(url, user, pass)
                 .locations("classpath:db/migration")
+                .target("28")
                 .load();
         var result = flywayV28.migrate();
         assertEquals(1, result.migrationsExecuted, "Only V28 should execute on top of V27");

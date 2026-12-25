@@ -1,5 +1,6 @@
 import { apiClient } from "@/api/client";
 import type {
+  SearchAccessScope,
   SearchFilters,
   SearchResponse,
   SearchSortDirection,
@@ -10,6 +11,7 @@ import type {
 export interface SearchApiParams {
   query: string;
   filters?: SearchFilters;
+  accessScope?: SearchAccessScope;
   sort?: SearchSortField;
   direction?: SearchSortDirection;
   page?: number;
@@ -39,6 +41,7 @@ export async function searchWorkspace(params: SearchApiParams): Promise<SearchRe
       direction: params.direction,
       page: params.page ?? 1,
       size: params.size ?? 24,
+      accessScope: params.accessScope ?? "MY_FILES",
     },
     { signal: params.signal }
   );

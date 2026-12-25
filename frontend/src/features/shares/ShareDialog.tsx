@@ -12,6 +12,7 @@ import {
   Lock,
   QrCode,
   ShieldAlert,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ShareWithPeopleTab } from "@/features/collaboration/ShareWithPeopleTab";
 import { ACTIVITY_QUERY_KEY } from "@/features/activity/api";
 import { toApiClientError } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
@@ -74,7 +76,9 @@ const ACCESS_OPTIONS: {
 ];
 
 export interface ShareTarget {
-  fileId: string;
+  fileId?: string;
+  folderId?: string;
+  resourceType?: "FILE" | "FOLDER";
   displayName: string;
   versionId?: string;
   versionNumber?: number;
@@ -94,6 +98,11 @@ function getDefaultCustomExpiryLocal(): string {
 
 export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
   const queryClient = useQueryClient();
+  const isFolder = target?.resourceType === "FOLDER" || Boolean(target?.folderId && !target?.fileId);
+  const resourceType = isFolder ? "FOLDER" : "FILE";
+  const resourceId = isFolder ? target?.folderId ?? "" : target?.fileId ?? "";
+
+  const [activeTab, setActiveTab] = useState<"people" | "link">("people");
   const [expiryMode, setExpiryMode] = useState<"preset" | "custom">("preset");
   const [expiresIn, setExpiresIn] = useState<ShareExpiryPreset>("24h");
   const [customExpiryLocal, setCustomExpiryLocal] = useState<string>(getDefaultCustomExpiryLocal);
@@ -111,6 +120,7 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
   const [qrOpen, setQrOpen] = useState(false);
 
   const resetState = () => {
+    setActiveTab("people");
     setCreated(null);
     setErrorMessage(null);
     setCopied(false);
@@ -179,6 +189,10 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
 
     setCreating(true);
     try {
+      if (!target?.fileId) {
+        setErrorMessage("Public share links are only supported for files.");
+        return;
+      }
       const result = await createShareLink({
         fileId: target.fileId,
         versionId: target.versionId,
@@ -223,34 +237,95 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Link2 className="h-4 w-4" strokeWidth={1.75} />
+                {activeTab === "people" || isFolder ? (
+                  <Users className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <Link2 className="h-4 w-4" strokeWidth={1.75} />
+                )}
               </span>
-              {created ? "Share link created" : "Create secure share link"}
+              {activeTab === "people" || isFolder
+                ? `Share "${target?.displayName ?? "item"}"`
+                : created
+                  ? "Share link created"
+                  : "Create secure share link"}
             </DialogTitle>
             <DialogDescription className="pt-1 leading-relaxed">
               {target ? (
-                <>
-                  Share <span className="font-medium text-foreground">{target.displayName}</span>
-                  {target.versionNumber !== undefined ? (
-                    <>
-                      {" "}
-                      pinned to{" "}
-                      <Badge variant="secondary" className="mx-0.5 align-middle">
-                        v{target.versionNumber}
-                      </Badge>
-                    </>
-                  ) : (
-                    " pinned to its current version"
-                  )}
-                  .
-                </>
+                activeTab === "people" || isFolder ? (
+                  <>
+                    Grant private Viewer or Downloader access to registered OBSTRIX users
+                    {!isFolder && " or switch to a public link"}.
+                  </>
+                ) : (
+                  <>
+                    Share <span className="font-medium text-foreground">{target.displayName}</span>
+                    {target.versionNumber !== undefined ? (
+                      <>
+                        {" "}
+                        pinned to{" "}
+                        <Badge variant="secondary" className="mx-0.5 align-middle">
+                          v{target.versionNumber}
+                        </Badge>
+                      </>
+                    ) : (
+                      " pinned to its current version"
+                    )}
+                    .
+                  </>
+                )
               ) : (
-                "Generate an expiring, revocable link with granular access controls."
+                "Collaborate privately with OBSTRIX users or create an expiring link."
               )}
             </DialogDescription>
           </DialogHeader>
 
-          {!created ? (
+          {!isFolder && (
+            <div
+              role="tablist"
+              aria-label="Sharing mode"
+              className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-secondary/40 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "people"}
+                onClick={() => setActiveTab("people")}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  activeTab === "people"
+                    ? "bg-background text-foreground shadow-subtle"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Share with people
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "link"}
+                onClick={() => setActiveTab("link")}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  activeTab === "link"
+                    ? "bg-background text-foreground shadow-subtle"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Share via link
+              </button>
+            </div>
+          )}
+
+          {target && (activeTab === "people" || isFolder) ? (
+            <ShareWithPeopleTab
+              resourceType={resourceType}
+              resourceId={resourceId}
+              displayName={target.displayName}
+              onClose={() => handleClose(false)}
+            />
+          ) : !created ? (
             <div className="space-y-4">
               {/* Access Permissions */}
               <fieldset className="space-y-2">

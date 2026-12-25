@@ -1011,6 +1011,18 @@ public class FolderService {
 
         // Soft-delete ACTIVE files inside the subtree, revoke share links, and shift quota to recycle_bin_bytes.
         if (!subtreeFolderIds.isEmpty()) {
+            for (UUID subId : subtreeFolderIds) {
+                jdbcTemplate.update("""
+                        UPDATE resource_shares
+                        SET revoked_at = GREATEST(created_at, ?),
+                            revision = revision + 1,
+                            updated_at = GREATEST(updated_at, ?)
+                        WHERE owner_user_id = ?
+                          AND resource_type = 'FOLDER'
+                          AND folder_id = ?
+                          AND revoked_at IS NULL
+                        """, nowTs, nowTs, ownerUserId, subId);
+            }
             String placeholders = String.join(",", java.util.Collections.nCopies(subtreeFolderIds.size(), "?"));
             List<Object> args = new ArrayList<>();
             args.add(ownerUserId);
@@ -1046,6 +1058,16 @@ public class FolderService {
                           AND fv.file_id = ?
                           AND sl.revoked_at IS NULL
                         """, nowTs, ownerUserId, fileId);
+                jdbcTemplate.update("""
+                        UPDATE resource_shares
+                        SET revoked_at = GREATEST(created_at, ?),
+                            revision = revision + 1,
+                            updated_at = GREATEST(updated_at, ?)
+                        WHERE owner_user_id = ?
+                          AND resource_type = 'FILE'
+                          AND file_id = ?
+                          AND revoked_at IS NULL
+                        """, nowTs, nowTs, ownerUserId, fileId);
 
                 shiftFileQuotaToRecycleBin(ownerUserId, fileId);
             }
@@ -1224,6 +1246,9 @@ public class FolderService {
                 jdbcTemplate.update(
                         "DELETE FROM user_recent_files WHERE user_id = ? AND file_id = ?",
                         ownerUserId, fileId);
+                jdbcTemplate.update(
+                        "DELETE FROM resource_shares WHERE owner_user_id = ? AND resource_type = 'FILE' AND file_id = ?",
+                        ownerUserId, fileId);
 
                 List<Map<String, Object>> versions = jdbcTemplate.queryForList("""
                         SELECT version_id, version_state, size_bytes FROM file_versions
@@ -1270,6 +1295,9 @@ public class FolderService {
                         ownerUserId, fid);
                 jdbcTemplate.update(
                         "DELETE FROM user_pinned_folders WHERE user_id = ? AND folder_id = ?",
+                        ownerUserId, fid);
+                jdbcTemplate.update(
+                        "DELETE FROM resource_shares WHERE owner_user_id = ? AND resource_type = 'FOLDER' AND folder_id = ?",
                         ownerUserId, fid);
             }
         }
