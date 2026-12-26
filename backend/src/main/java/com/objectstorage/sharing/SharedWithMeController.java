@@ -5,6 +5,7 @@ import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.common.validation.FilenameSanitizer;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.scanning.UploadAvailabilityGuard;
 import com.objectstorage.file.FolderService.EnsureFolderBatchResult;
 import com.objectstorage.sharing.CollaborativeWriteService.CollaborativeFileMetadataDto;
 import com.objectstorage.sharing.CollaborativeWriteService.CollaborativeFolderBatchRequest;
@@ -91,6 +92,7 @@ class SharedWithMeController {
     private final ObjectProvider<ObjectStoragePort> storagePortProvider;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
     private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
+    private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
 
     SharedWithMeController(PrivateShareService privateShareService,
                            CollaborativeWriteService collaborativeWriteService,
@@ -98,7 +100,8 @@ class SharedWithMeController {
                            RateLimiter rateLimiter,
                            ObjectProvider<ObjectStoragePort> storagePortProvider,
                            ObjectProvider<StorageProperties> storagePropertiesProvider,
-                           ObjectProvider<StorageUrlSigner> urlSignerProvider) {
+                           ObjectProvider<StorageUrlSigner> urlSignerProvider,
+                           ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider) {
         this.privateShareService = Objects.requireNonNull(privateShareService);
         this.collaborativeWriteService = Objects.requireNonNull(collaborativeWriteService);
         this.accessService = Objects.requireNonNull(accessService);
@@ -106,6 +109,14 @@ class SharedWithMeController {
         this.storagePortProvider = Objects.requireNonNull(storagePortProvider);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
         this.urlSignerProvider = Objects.requireNonNull(urlSignerProvider);
+        this.uploadAvailabilityGuardProvider = Objects.requireNonNull(uploadAvailabilityGuardProvider);
+    }
+
+    private void requireUploadsAvailable() {
+        UploadAvailabilityGuard guard = uploadAvailabilityGuardProvider.getIfAvailable();
+        if (guard != null) {
+            guard.requireUploadsAvailable();
+        }
     }
 
     record NameRequest(String name) {
@@ -443,6 +454,7 @@ class SharedWithMeController {
             @RequestHeader(value = "X-Content-Type", required = false) String declaredContentTypeHeader,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         enforceRateLimit("shared:upload:user:" + principal.userId(), MAX_DOWNLOAD_PER_MIN);
         rejectIfDirectOnly();
         String filename = (uploadFilename != null && !uploadFilename.isBlank()) ? uploadFilename : legacyFilename;
@@ -481,6 +493,7 @@ class SharedWithMeController {
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         enforceRateLimit("shared:upload:user:" + principal.userId(), MAX_DOWNLOAD_PER_MIN);
         rejectIfDirectOnly();
         String filename = (uploadFilename != null && !uploadFilename.isBlank()) ? uploadFilename : legacyFilename;
@@ -555,6 +568,7 @@ class SharedWithMeController {
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @RequestBody CollaborativeMultipartInitRequest req) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         enforceRateLimit("shared:upload:user:" + principal.userId(), MAX_DOWNLOAD_PER_MIN);
         InitiateResult result = collaborativeWriteService.initiateMultipart(
                 principal.userId(), req, idempotencyKey, ifMatch);
@@ -570,6 +584,7 @@ class SharedWithMeController {
             @PathVariable("partNumber") int partNumber,
             @RequestBody PresignPartRequest req) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         PresignedPartDto signed = collaborativeWriteService.presignPart(
                 principal.userId(), uploadId, partNumber,
                 req != null ? req.expectedPartSizeBytes() : null,
@@ -605,6 +620,7 @@ class SharedWithMeController {
             @RequestHeader(value = "X-Part-SHA256", required = false) String partSha256,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         rejectIfDirectOnly();
         PartUploadResult result = collaborativeWriteService.uploadPart(
                 principal.userId(), uploadId, partNumber,

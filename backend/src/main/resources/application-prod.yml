@@ -39,5 +39,6 @@ app:
 malware:
   scan:
     enabled: true
+    restricted-uploads-disabled: ${MALWARE_SCAN_RESTRICTED_MODE:false}
     host: ${CLAMAV_HOST:}
     port: ${CLAMAV_PORT:3310}

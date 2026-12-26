@@ -145,10 +145,12 @@ public class ProductionConfigurationValidator implements InitializingBean {
             errors.add("EMAIL_FROM_ADDRESS must be a valid real sender domain (not .local).");
         }
 
-        // Malware scanning (must stay enabled and non-loopback in containerized prod).
+        // Malware scanning (must stay enabled; restricted upload-paused mode explicitly blocks all cloud uploads).
+        boolean restrictedUploadsDisabled =
+                env.getProperty("malware.scan.restricted-uploads-disabled", Boolean.class, false);
         if (!env.getProperty("malware.scan.enabled", Boolean.class, true)) {
             errors.add("MALWARE_SCAN_ENABLED must be true in production.");
-        } else {
+        } else if (!restrictedUploadsDisabled) {
             String clamHost = lower(env.getProperty("malware.scan.host", ""));
             if (clamHost.isEmpty() || LOCAL_HOSTS.contains(clamHost)) {
                 errors.add("CLAMAV_HOST must reference a private scanner service hostname (not blank or loopback).");

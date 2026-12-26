@@ -4,6 +4,7 @@
     "frontend": {
       "root": "frontend/",
       "framework": "vite",
+      "buildCommand": "VITE_STANDALONE_DEMO=false npm run build",
       "outputDirectory": "dist",
       "rewrites": [
         {

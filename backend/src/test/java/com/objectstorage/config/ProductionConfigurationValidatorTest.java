@@ -116,4 +116,26 @@ class ProductionConfigurationValidatorTest {
                 .withProperty("app.maintenance.cron-secret", "a".repeat(32));
         assertTrue(ProductionConfigurationValidator.validate(withCron, false).isEmpty());
     }
+
+    @Test
+    void restrictedModeAllowsMissingClamAvOnlyWhenScanningRemainsEnabled() {
+        MockEnvironment restricted = validProdEnv()
+                .withProperty("malware.scan.restricted-uploads-disabled", "true")
+                .withProperty("malware.scan.host", "");
+        assertTrue(ProductionConfigurationValidator.validate(restricted, false).isEmpty(),
+                "Explicit restricted mode should boot with uploads paused when MALWARE_SCAN_ENABLED=true");
+
+        MockEnvironment restrictedButBypassed = restricted
+                .withProperty("malware.scan.enabled", "false");
+        assertTrue(ProductionConfigurationValidator.validate(restrictedButBypassed, false)
+                .stream().anyMatch(e -> e.contains("MALWARE_SCAN_ENABLED")),
+                "Restricted mode must never allow disabling malware scanning");
+
+        MockEnvironment normalWithoutClam = validProdEnv()
+                .withProperty("malware.scan.restricted-uploads-disabled", "false")
+                .withProperty("malware.scan.host", "");
+        assertTrue(ProductionConfigurationValidator.validate(normalWithoutClam, false)
+                .stream().anyMatch(e -> e.contains("CLAMAV_HOST")),
+                "Default production mode must still require private CLAMAV_HOST");
+    }
 }

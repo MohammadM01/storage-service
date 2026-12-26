@@ -4,6 +4,7 @@ import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.scanning.UploadAvailabilityGuard;
 import com.objectstorage.storage.StorageProperties;
 import com.objectstorage.upload.DirectMultipartService.ConfirmPartResult;
 import com.objectstorage.upload.DirectMultipartService.PresignedPartDto;
@@ -63,6 +64,7 @@ class MultipartUploadController {
     private final MultipartVerificationWorker verificationWorker;
     private final RateLimiter rateLimiter;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
+    private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
     private final long inlineVerifyMaxBytes;
 
     MultipartUploadController(MultipartUploadService multipartService,
@@ -70,13 +72,22 @@ class MultipartUploadController {
                               MultipartVerificationWorker verificationWorker,
                               RateLimiter rateLimiter,
                               ObjectProvider<StorageProperties> storagePropertiesProvider,
+                              ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider,
                               @Value("${app.multipart.inline-verification-max-bytes:67108864}") long inlineVerifyMaxBytes) {
         this.multipartService = Objects.requireNonNull(multipartService);
         this.directMultipartService = Objects.requireNonNull(directMultipartService);
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
+        this.uploadAvailabilityGuardProvider = Objects.requireNonNull(uploadAvailabilityGuardProvider);
         this.inlineVerifyMaxBytes = Math.max(0L, inlineVerifyMaxBytes);
+    }
+
+    private void requireUploadsAvailable() {
+        UploadAvailabilityGuard guard = uploadAvailabilityGuardProvider.getIfAvailable();
+        if (guard != null) {
+            guard.requireUploadsAvailable();
+        }
     }
 
     private boolean isDirectOnlyMode() {
@@ -138,6 +149,7 @@ class MultipartUploadController {
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @Valid @RequestBody InitiateRequest request) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         var limit = rateLimiter.tryConsumeTokenBucket(
                 "upload:mp-init:user:" + principal.userId(), MAX_INIT_PER_MIN, VERIFY_RATE_WINDOW);
         if (!limit.allowed()) {
@@ -190,6 +202,7 @@ class MultipartUploadController {
             @RequestHeader(value = "X-Content-Type", required = false) String declaredContentType,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         rejectIfDirectOnlyMode();
 
         PartUploadResult result = multipartService.uploadPart(new UploadPartCommand(
@@ -211,6 +224,7 @@ class MultipartUploadController {
             @PathVariable("partNumber") int partNumber,
             @Valid @RequestBody PresignPartRequest request) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         PresignedPartDto signed = directMultipartService.presignPart(
                 principal.userId(),
                 uploadId,
@@ -294,6 +308,7 @@ class MultipartUploadController {
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable("uploadId") UUID uploadId) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         var limit = rateLimiter.tryConsumeTokenBucket(
                 "mp:verify:user:" + principal.userId(), MAX_VERIFY_POLLS_PER_MIN, VERIFY_RATE_WINDOW);
         if (!limit.allowed()) {

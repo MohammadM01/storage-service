@@ -5,6 +5,7 @@ import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.file.FileLifecycleService.FileUploadResponse;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.scanning.UploadAvailabilityGuard;
 import com.objectstorage.storage.StorageProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -39,13 +40,23 @@ class FileUploadController {
     private final SimpleUploadService simpleUploadService;
     private final RateLimiter rateLimiter;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
+    private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
 
     FileUploadController(SimpleUploadService simpleUploadService,
                          RateLimiter rateLimiter,
-                         ObjectProvider<StorageProperties> storagePropertiesProvider) {
+                         ObjectProvider<StorageProperties> storagePropertiesProvider,
+                         ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider) {
         this.simpleUploadService = Objects.requireNonNull(simpleUploadService);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
+        this.uploadAvailabilityGuardProvider = Objects.requireNonNull(uploadAvailabilityGuardProvider);
+    }
+
+    private void requireUploadsAvailable() {
+        UploadAvailabilityGuard guard = uploadAvailabilityGuardProvider.getIfAvailable();
+        if (guard != null) {
+            guard.requireUploadsAvailable();
+        }
     }
 
     private void rejectIfDirectOnlyMode() {
@@ -72,6 +83,7 @@ class FileUploadController {
             @RequestHeader(value = "X-Folder-Id", required = false) String folderIdHeader,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         rejectIfDirectOnlyMode();
         var limit = rateLimiter.tryConsumeTokenBucket(
                 "upload:simple:user:" + principal.userId(), MAX_UPLOAD_INITS_PER_MIN, UPLOAD_INIT_WINDOW);
@@ -136,6 +148,7 @@ class FileUploadController {
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatchHeader,
             HttpServletRequest request) throws IOException {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
         rejectIfDirectOnlyMode();
         var limit = rateLimiter.tryConsumeTokenBucket(
                 "upload:simple:user:" + principal.userId(), MAX_UPLOAD_INITS_PER_MIN, UPLOAD_INIT_WINDOW);
