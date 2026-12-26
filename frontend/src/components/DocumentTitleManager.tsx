@@ -9,6 +9,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/register": "Create Account · OBSTRIX",
   "/forgot-password": "Forgot Password · OBSTRIX",
   "/reset-password": "Reset Password · OBSTRIX",
+  "/recover-account": "Recover Account · OBSTRIX",
   "/check-email": "Check Your Email · OBSTRIX",
   "/verify-email": "Verify Email · OBSTRIX",
   "/pending-approval": "Pending Approval · OBSTRIX",
@@ -19,6 +20,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/activity": "Activity · OBSTRIX",
   "/shares": "Shared Links · OBSTRIX",
   "/trash": "Recycle Bin · OBSTRIX",
+  "/search": "Search · OBSTRIX",
   "/notifications": "Notifications · OBSTRIX",
   "/settings/security": "Security Settings · OBSTRIX",
   "/admin": "Overview · OBSTRIX Admin",
@@ -40,6 +42,12 @@ const TRANSFERRING_STATUSES = new Set([
 
 function resolveRouteTitle(pathname: string): string {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (normalized === "/demo" || normalized.startsWith("/demo/")) {
+    return "Live Demo · OBSTRIX";
+  }
+  if (normalized.startsWith("/folders/")) {
+    return "My Files · OBSTRIX";
+  }
   if (normalized.startsWith("/s/")) {
     return "Shared File · OBSTRIX";
   }
