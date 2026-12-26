@@ -33,6 +33,8 @@ app:
     enabled: false
   registration:
     approval-required: ${REGISTRATION_APPROVAL_REQUIRED:true}
+  sessions:
+    vercel-proxy-enabled: ${VERCEL_PROXY_MODE:false}
   rate-limit:
     store: postgres
 

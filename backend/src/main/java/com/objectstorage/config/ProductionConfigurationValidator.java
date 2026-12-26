@@ -84,8 +84,11 @@ public class ProductionConfigurationValidator implements InitializingBean {
             errors.add("FORWARD_HEADERS_STRATEGY must be 'framework' or 'native' behind a production HTTPS reverse proxy.");
         }
         String trustedProxies = trim(env.getProperty("app.sessions.trusted-proxies", ""));
+        boolean vercelProxyEnabled = env.getProperty("app.sessions.vercel-proxy-enabled", Boolean.class, false);
         if (trustedProxies.isEmpty()) {
-            errors.add("SESSION_TRUSTED_PROXIES must specify explicit reverse-proxy IP/CIDR entries in production.");
+            if (!vercelProxyEnabled) {
+                errors.add("SESSION_TRUSTED_PROXIES must specify explicit reverse-proxy IP/CIDR entries in production (or set VERCEL_PROXY_MODE=true strictly on Vercel).");
+            }
         } else if (trustedProxies.contains("*") || trustedProxies.contains("0.0.0.0/0") || trustedProxies.contains("::/0")) {
             errors.add("SESSION_TRUSTED_PROXIES must not use wildcard or 0.0.0.0/0 / ::/0 ranges.");
         }

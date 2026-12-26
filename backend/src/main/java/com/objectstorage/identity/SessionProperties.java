@@ -14,6 +14,7 @@ public class SessionProperties {
     private int signinNoticeDedupMinutes = 15;
     private int signinNoticeMaxPerHour = 5;
     private String trustedProxies = "";
+    private boolean vercelProxyEnabled = false;
     private boolean notificationsEnabled = true;
 
     public int getActivityUpdateIntervalSeconds() {
@@ -88,6 +89,14 @@ public class SessionProperties {
 
     public void setTrustedProxies(String trustedProxies) {
         this.trustedProxies = trustedProxies != null ? trustedProxies.trim() : "";
+    }
+
+    public boolean isVercelProxyEnabled() {
+        return vercelProxyEnabled;
+    }
+
+    public void setVercelProxyEnabled(boolean vercelProxyEnabled) {
+        this.vercelProxyEnabled = vercelProxyEnabled;
     }
 
     public boolean isNotificationsEnabled() {

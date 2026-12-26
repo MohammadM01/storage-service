@@ -152,6 +152,7 @@ app:
     signin-notice-dedup-minutes: ${SESSION_SIGNIN_NOTICE_DEDUP_MINUTES:15}
     signin-notice-max-per-hour: ${SESSION_SIGNIN_NOTICE_MAX_PER_HOUR:5}
     trusted-proxies: ${SESSION_TRUSTED_PROXIES:}
+    vercel-proxy-enabled: ${VERCEL_PROXY_MODE:false}
     notifications-enabled: ${SESSION_NOTIFICATIONS_ENABLED:true}
   rate-limit:
     store: ${RATE_LIMIT_STORE:postgres}

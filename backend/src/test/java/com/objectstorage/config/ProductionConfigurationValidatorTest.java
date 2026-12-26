@@ -138,4 +138,27 @@ class ProductionConfigurationValidatorTest {
                 .stream().anyMatch(e -> e.contains("CLAMAV_HOST")),
                 "Default production mode must still require private CLAMAV_HOST");
     }
+
+    @Test
+    void vercelProxyModeAllowsEmptyTrustedProxiesButStillRejectsWildcards() {
+        MockEnvironment vercelEnv = validProdEnv()
+                .withProperty("app.sessions.trusted-proxies", "")
+                .withProperty("app.sessions.vercel-proxy-enabled", "true")
+                .withProperty("malware.scan.restricted-uploads-disabled", "true")
+                .withProperty("malware.scan.host", "");
+        assertTrue(ProductionConfigurationValidator.validate(vercelEnv, false).isEmpty(),
+                "Vercel proxy mode + restricted uploads should pass prod validation");
+
+        MockEnvironment vercelWildcard = vercelEnv
+                .withProperty("app.sessions.trusted-proxies", "0.0.0.0/0");
+        assertTrue(ProductionConfigurationValidator.validate(vercelWildcard, false)
+                .stream().anyMatch(e -> e.contains("SESSION_TRUSTED_PROXIES")),
+                "Wildcard trusted proxies must stay rejected even in Vercel mode");
+
+        MockEnvironment nonVercelEmpty = validProdEnv()
+                .withProperty("app.sessions.trusted-proxies", "")
+                .withProperty("app.sessions.vercel-proxy-enabled", "false");
+        assertTrue(ProductionConfigurationValidator.validate(nonVercelEmpty, false)
+                .stream().anyMatch(e -> e.contains("SESSION_TRUSTED_PROXIES")));
+    }
 }

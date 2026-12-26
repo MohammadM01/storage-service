@@ -21,10 +21,12 @@ import java.util.Objects;
 public class IpAddressMasker {
 
     private final List<CidrBlock> trustedProxyBlocks;
+    private final boolean vercelProxyEnabled;
 
     IpAddressMasker(SessionProperties properties) {
         Objects.requireNonNull(properties, "properties must not be null");
         this.trustedProxyBlocks = parseTrustedProxies(properties.getTrustedProxies());
+        this.vercelProxyEnabled = properties.isVercelProxyEnabled();
     }
 
     String resolveAndMask(HttpServletRequest request) {
@@ -35,6 +37,18 @@ public class IpAddressMasker {
     }
 
     public String resolveEffectiveIp(HttpServletRequest request) {
+        if (vercelProxyEnabled) {
+            // Vercel Edge overwrites x-vercel-forwarded-for and x-real-ip on ingress.
+            // Only enable app.sessions.vercel-proxy-enabled=true behind Vercel — never on unproxied hosts.
+            String vercelIp = extractRightmostValidIp(request.getHeader("x-vercel-forwarded-for"));
+            if (vercelIp != null) {
+                return vercelIp;
+            }
+            String realIp = extractRightmostValidIp(request.getHeader("x-real-ip"));
+            if (realIp != null) {
+                return realIp;
+            }
+        }
         String remoteAddr = safeTrim(request.getRemoteAddr());
         if (remoteAddr.isEmpty()) {
             return "unknown";
@@ -53,6 +67,21 @@ public class IpAddressMasker {
             }
         }
         return remoteAddr;
+    }
+
+    private static String extractRightmostValidIp(String headerValue) {
+        String raw = safeTrim(headerValue);
+        if (raw.isEmpty()) {
+            return null;
+        }
+        String[] parts = raw.split(",");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            String candidate = safeTrim(parts[i]);
+            if (isValidIpLiteral(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     boolean isTrustedProxy(String ip) {
