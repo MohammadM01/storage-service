@@ -93,7 +93,30 @@ export default function AdminAuditPage() {
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-          <div className="overflow-x-auto">
+          {/* Mobile stacked cards */}
+          <div className="divide-y divide-border md:hidden">
+            {items.map((item) => (
+              <div key={`m-${item.auditId}`} className="p-4 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <ActionBadge action={item.actionType} />
+                  <span className="font-mono text-[11px] text-muted-foreground">{formatDateTime(item.createdAt)}</span>
+                </div>
+                <p className="break-all font-medium text-foreground">{item.targetEmail}</p>
+                <p className="font-mono text-muted-foreground">
+                  {item.actionType === "QUOTA_UPDATE" &&
+                  item.previousQuotaBytes != null &&
+                  item.newQuotaBytes != null
+                    ? `${formatBytes(item.previousQuotaBytes)} → ${formatBytes(item.newQuotaBytes)}`
+                    : `${item.previousState ?? "—"} → ${item.newState ?? "—"}`}
+                </p>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                  <span className="break-all">By: {item.actorEmail}</span>
+                  {item.reason && <span className="break-words">Note: {item.reason}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-xs font-medium text-muted-foreground">

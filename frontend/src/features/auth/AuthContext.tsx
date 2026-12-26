@@ -96,7 +96,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err instanceof ApiClientError && err.status !== 401 && err.status !== 0) {
           toast.error(err.message);
         }
-        void refreshCsrfToken().catch(() => {});
+        // Do NOT eagerly fetch CSRF on unauthenticated page loads (avoids creating empty
+        // SPRING_SESSION rows in PostgreSQL before user submits a form). apiClient fetches
+        // CSRF automatically on the first mutating request (login/register/reset).
       }
     })();
   }, [isGuestRoute]);

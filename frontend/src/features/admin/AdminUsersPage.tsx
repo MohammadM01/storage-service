@@ -454,7 +454,154 @@ export default function AdminUsersPage() {
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-          <div className="overflow-x-auto">
+          {/* Mobile stacked cards (zero horizontal scrolling) */}
+          <div className="divide-y divide-border md:hidden">
+            {items.map((row) => {
+              const isSelf = row.userId === currentAdmin?.userId;
+              const canSelect =
+                row.approvalStatus === "PENDING_APPROVAL" &&
+                row.accountStatus === "ACTIVE" &&
+                row.emailVerified;
+              const totalUsed = row.usedBytes + row.reservedBytes;
+              return (
+                <div key={`m-${row.userId}`} className="p-4 space-y-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${row.email}`}
+                      className="mt-1 h-4 w-4 shrink-0 rounded border-input accent-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-30"
+                      disabled={!canSelect}
+                      checked={selectedIds.has(row.userId)}
+                      onChange={() => toggleRowSelection(row.userId)}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-secondary text-[11px] font-semibold text-foreground"
+                    >
+                      {getInitials(row.email)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="break-all text-sm font-medium text-foreground">
+                        {row.email}
+                        {isSelf && (
+                          <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">(you)</span>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Registered {formatDateTime(row.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    <Badge variant={row.role === "ADMIN" ? "default" : "outline"}>{row.role}</Badge>
+                    {row.emailVerified ? (
+                      <Badge variant="success">Verified</Badge>
+                    ) : (
+                      <Badge variant="warning">Unverified</Badge>
+                    )}
+                    <StatusBadge status={row.approvalStatus} />
+                    {row.accountStatus === "DISABLED" && (
+                      <Badge variant="destructive" className="text-[10px]">Pending Deletion</Badge>
+                    )}
+                    {row.accountStatus === "PURGING" && (
+                      <Badge variant="warning" className="text-[10px]">Purging ({row.purgeAttempts ?? 0})</Badge>
+                    )}
+                    {row.accountStatus === "PURGED" && (
+                      <Badge variant="secondary" className="text-[10px]">Purged</Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pl-6 text-xs">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Files</p>
+                      <p className="font-mono tabular-nums text-foreground">{row.activeFileCount.toLocaleString()}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">Storage</p>
+                      <p className="font-mono tabular-nums text-foreground">
+                        {formatBytes(totalUsed)} / {formatBytes(row.maxQuotaBytes)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    {row.approvalStatus === "PENDING_APPROVAL" && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-9 px-3 text-xs"
+                          disabled={!row.emailVerified}
+                          onClick={() => {
+                            setActionReason("");
+                            setApproveQuotaPreset("default");
+                            setApproveQuotaError(null);
+                            setConfirmState({ type: "approve", user: row });
+                          }}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Approve
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-9 px-3 text-xs text-destructive hover:text-destructive"
+                          onClick={() => {
+                            setActionReason("");
+                            setConfirmState({ type: "reject", user: row });
+                          }}
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                    {row.approvalStatus === "APPROVED" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-xs"
+                        disabled={isSelf}
+                        onClick={() => {
+                          setActionReason("");
+                          setConfirmState({ type: "suspend", user: row });
+                        }}
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        Suspend
+                      </Button>
+                    )}
+                    {row.approvalStatus === "SUSPENDED" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-xs"
+                        onClick={() => {
+                          setActionReason("");
+                          setConfirmState({ type: "reactivate", user: row });
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reactivate
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 px-3 text-xs"
+                      onClick={() => openQuotaDialog(row)}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Quota
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-xs font-medium text-muted-foreground">

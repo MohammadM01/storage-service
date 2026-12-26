@@ -19,7 +19,21 @@ class DeviceInfoParser {
     static final int MAX_NAME_LENGTH = 64;
     static final int MAX_VERSION_LENGTH = 32;
 
-    private final Parser parser = new Parser();
+    private volatile Parser parser;
+
+    private Parser getParser() {
+        Parser p = this.parser;
+        if (p == null) {
+            synchronized (this) {
+                p = this.parser;
+                if (p == null) {
+                    p = new Parser();
+                    this.parser = p;
+                }
+            }
+        }
+        return p;
+    }
 
     record DeviceInfo(
             String browserName,
@@ -43,7 +57,7 @@ class DeviceInfoParser {
         }
 
         try {
-            Client client = parser.parse(sanitized);
+            Client client = getParser().parse(sanitized);
             String browserName = normalizeLabel(client.userAgent != null ? client.userAgent.family : null, "Unknown", MAX_NAME_LENGTH);
             String browserVersion = joinVersion(
                     client.userAgent != null ? client.userAgent.major : null,

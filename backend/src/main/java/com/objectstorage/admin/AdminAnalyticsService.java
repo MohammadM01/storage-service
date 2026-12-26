@@ -78,7 +78,8 @@ public class AdminAnalyticsService {
         this.clock = Objects.requireNonNull(clock);
     }
 
-    @Transactional(readOnly = true)
+    // Deliberately non-transactional so external S3/ClamAV probes in checkSystemHealth()
+    // never hold a pooled PostgreSQL connection open across network I/O.
     public AdminOverviewDto getOverview(String range, String from, String to) {
         DateWindow window = resolveWindow(range, from, to);
         UserSummaryDto users = queryUserSummary(window);

@@ -172,11 +172,11 @@ export function FolderUploadPreviewDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => (!submitting ? onOpenChange(next) : undefined)}>
-        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FolderOpen className="h-4.5 w-4.5 text-primary" strokeWidth={1.75} />
-              {scanning ? "Scanning folder…" : "Confirm folder upload"}
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-xl max-h-[calc(100dvh-1.5rem)]">
+          <DialogHeader className="shrink-0 border-b border-border/60 px-4 pt-4 pb-3 pr-12 sm:px-6 sm:pt-6 sm:pb-4">
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <FolderOpen className="h-4.5 w-4.5 shrink-0 text-primary" strokeWidth={1.75} />
+              <span className="truncate">{scanning ? "Scanning folder…" : "Confirm folder upload"}</span>
             </DialogTitle>
             <DialogDescription>
               {scanning
@@ -185,6 +185,7 @@ export function FolderUploadPreviewDialog({
             </DialogDescription>
           </DialogHeader>
 
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 sm:px-6 sm:py-4 space-y-3.5">
           {/* Scanning progress state */}
           {scanning && (
             <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-5 text-center">
@@ -196,7 +197,7 @@ export function FolderUploadPreviewDialog({
                     : "Inspecting dropped items…"}
                 </p>
                 {scanProgress?.currentPath && (
-                  <p className="truncate text-[11px] font-mono text-muted-foreground max-w-md mx-auto">
+                  <p className="truncate text-[11px] font-mono text-muted-foreground max-w-full mx-auto">
                     {scanProgress.currentPath}
                   </p>
                 )}
@@ -210,17 +211,17 @@ export function FolderUploadPreviewDialog({
 
           {/* Confirmation preview state */}
           {!scanning && discovery && (
-            <div className="space-y-3.5">
+            <div className="min-w-0 space-y-3.5">
               {/* Destination bar */}
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
-                <div className="min-w-0 truncate text-muted-foreground">
+              <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1 truncate text-muted-foreground">
                   Destination: <strong className="text-foreground">{destLabel}</strong>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 shrink-0 px-2 text-xs text-primary"
+                  className="h-8 sm:h-7 shrink-0 px-2.5 text-xs text-primary"
                   disabled={submitting}
                   onClick={() => setPickerOpen(true)}
                 >
@@ -230,25 +231,25 @@ export function FolderUploadPreviewDialog({
 
               {/* Metrics grid */}
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <div className="rounded-lg border border-border bg-card p-2.5">
+                <div className="min-w-0 rounded-lg border border-border bg-card p-2.5">
                   <p className="text-[11px] text-muted-foreground">Subfolders</p>
                   <p className="text-sm font-semibold tabular-nums text-foreground">
                     {discovery.folderPaths.length.toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-lg border border-border bg-card p-2.5">
+                <div className="min-w-0 rounded-lg border border-border bg-card p-2.5">
                   <p className="text-[11px] text-muted-foreground">Supported files</p>
                   <p className="text-sm font-semibold tabular-nums text-foreground">
                     {supportedCount.toLocaleString()}
                   </p>
                 </div>
-                <div className="rounded-lg border border-border bg-card p-2.5">
+                <div className="min-w-0 rounded-lg border border-border bg-card p-2.5">
                   <p className="text-[11px] text-muted-foreground">Upload size</p>
-                  <p className="text-sm font-semibold font-mono tabular-nums text-foreground">
+                  <p className="text-sm font-semibold font-mono tabular-nums text-foreground truncate">
                     {formatBytes(totalToUploadBytes)}
                   </p>
                 </div>
-                <div className="rounded-lg border border-border bg-card p-2.5">
+                <div className="min-w-0 rounded-lg border border-border bg-card p-2.5">
                   <p className="text-[11px] text-muted-foreground">Empty folders</p>
                   <p className="text-sm font-semibold tabular-nums text-foreground">
                     {emptyFolderCount.toLocaleString()}
@@ -258,10 +259,10 @@ export function FolderUploadPreviewDialog({
 
               {/* Browser capability & empty-folder note */}
               {discovery.sourceKind === "webkitdirectory" && (
-                <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                <div className="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
                   <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                  <span>
-                    Selected via browser folder picker (<code>webkitdirectory</code>). Completely empty subfolders are not exposed by browsers in this mode; drag-and-drop preserves empty folders when supported.
+                  <span className="min-w-0 break-words">
+                    Selected via browser folder picker (<code className="font-mono">webkitdirectory</code>). Completely empty subfolders are not exposed by browsers in this mode; drag-and-drop preserves empty folders when supported.
                   </span>
                 </div>
               )}
@@ -270,21 +271,21 @@ export function FolderUploadPreviewDialog({
               {availableBytes !== null && (
                 <div
                   className={cn(
-                    "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs",
+                    "flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-xs",
                     insufficientStorage
                       ? "border-destructive/40 bg-destructive/10 text-destructive"
                       : "border-border bg-muted/30 text-muted-foreground"
                   )}
                 >
                   <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <div className="space-y-0.5">
+                  <div className="min-w-0 space-y-0.5 break-words">
                     <p className="tabular-nums">
                       Available: <strong className="font-mono text-foreground">{formatBytes(availableBytes)}</strong> · Estimated remaining:{" "}
                       <strong className="font-mono">
                         {formatBytes(Math.max(0, estimatedRemaining ?? 0))}
                       </strong>
                     </p>
-                    <p className="text-[11px]">
+                    <p className="text-[11px] leading-relaxed">
                       {insufficientStorage
                         ? "Total size exceeds available storage. Already-completed files will be kept if quota fills up."
                         : "Storage availability is an estimate — quota is reserved atomically per file during upload."}
@@ -402,41 +403,41 @@ export function FolderUploadPreviewDialog({
               )}
 
               {/* Expandable bounded directory preview */}
-              <div className="rounded-lg border border-border bg-card">
+              <div className="min-w-0 rounded-lg border border-border bg-card overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setTreeExpanded((v) => !v)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-foreground hover:bg-secondary/40 cursor-pointer"
+                  className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-foreground hover:bg-secondary/40 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex shrink-0 items-center gap-1.5">
                     {treeExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                     Directory preview
                   </span>
-                  <span className="text-[11px] text-muted-foreground tabular-nums">
+                  <span className="min-w-0 truncate text-right text-[11px] text-muted-foreground tabular-nums">
                     {discovery.rootFolderNames.length > 0
                       ? discovery.rootFolderNames.slice(0, 3).join(", ")
                       : `${discovery.files.length} item(s)`}
                   </span>
                 </button>
                 {treeExpanded && (
-                  <ul className="max-h-40 overflow-y-auto border-t border-border px-2 py-1.5 text-[11px] space-y-0.5">
+                  <ul className="max-h-40 overflow-y-auto overflow-x-hidden border-t border-border px-2 py-1.5 text-[11px] space-y-0.5">
                     {previewLines.map((line) => (
                       <li
                         key={line.key}
                         className={cn(
-                          "flex items-center gap-1.5 truncate rounded px-1.5 py-0.5",
+                          "flex min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5",
                           line.unsupported && "text-muted-foreground line-through"
                         )}
-                        style={{ paddingLeft: `${Math.min(line.depth, 6) * 12 + 6}px` }}
+                        style={{ paddingLeft: `${Math.min(line.depth, 5) * 10 + 6}px` }}
                       >
                         {line.kind === "folder" ? (
                           <Folder className="h-3 w-3 shrink-0 text-primary/80" />
                         ) : (
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
                         )}
-                        <span className="truncate">{line.label}</span>
+                        <span className="min-w-0 flex-1 break-words leading-snug">{line.label}</span>
                         {line.unsupported && (
-                          <Badge variant="outline" className="ml-auto text-[9px] py-0">Skipped</Badge>
+                          <Badge variant="outline" className="ml-auto shrink-0 text-[9px] py-0">Skipped</Badge>
                         )}
                       </li>
                     ))}
@@ -450,8 +451,9 @@ export function FolderUploadPreviewDialog({
               </div>
             </div>
           )}
+          </div>
 
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-card px-4 py-3 sm:px-6 sm:py-4">
             <Button
               type="button"
               variant="outline"

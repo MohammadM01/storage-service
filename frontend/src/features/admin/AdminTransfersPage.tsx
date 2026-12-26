@@ -87,7 +87,30 @@ export default function AdminTransfersPage() {
         {data.recentTransfers.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-muted-foreground">No events recorded in this period.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile stacked cards */}
+          <div className="divide-y divide-border md:hidden">
+            {data.recentTransfers.map((ev) => (
+              <div key={`m-${ev.eventId}`} className="p-4 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    {ev.eventType}
+                    {ev.errorCode && <span className="ml-2 font-mono text-destructive">{ev.errorCode}</span>}
+                  </span>
+                  <span className="text-muted-foreground whitespace-nowrap" title={formatDateTime(ev.occurredAt)}>
+                    {formatRelativeDate(ev.occurredAt)}
+                  </span>
+                </div>
+                <p className="break-all text-muted-foreground">{ev.userEmail}</p>
+                {ev.displayName && <p className="break-words text-foreground">{ev.displayName}</p>}
+                <div className="flex flex-wrap gap-x-3 font-mono tabular-nums text-[11px] text-muted-foreground">
+                  <span>{ev.bytesTransferred !== null ? formatBytes(ev.bytesTransferred) : "—"}</span>
+                  {ev.durationMs !== null && <span>{ev.durationMs} ms</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-muted-foreground">
@@ -122,6 +145,7 @@ export default function AdminTransfersPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
     </div>

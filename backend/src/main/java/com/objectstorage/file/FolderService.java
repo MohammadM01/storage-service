@@ -310,30 +310,42 @@ public class FolderService {
                         .thenComparing(ValidatedRelativePath::canonicalNormalizedPath))
                 .toList();
 
-        // Preflight conflict check mode: zero folders created, zero side effects.
+        // Preflight conflict check mode: zero folders created, zero side effects (2 batched SQL round trips).
         if (checkConflictsOnly) {
-            List<String> topConflicts = new ArrayList<>();
+            List<String> candidateNames = new ArrayList<>();
+            Map<String, String> topFolderDisplayByNorm = new LinkedHashMap<>();
             for (ValidatedRelativePath vp : ordered) {
                 if (vp.depth() == 1) {
                     String topNorm = vp.normalizedSegments().get(0);
-                    if (findActiveFolderIdByNorm(ownerUserId, parentFolderId, topNorm) != null
-                            || hasActiveFileByNorm(ownerUserId, parentFolderId, topNorm)) {
-                        topConflicts.add(vp.displaySegments().get(0));
-                    }
+                    topFolderDisplayByNorm.putIfAbsent(topNorm, vp.displaySegments().get(0));
+                    candidateNames.add(topNorm);
                 }
             }
-            List<String> rootFileConflicts = new ArrayList<>();
+            Map<String, String> rootFileDisplayByNorm = new LinkedHashMap<>();
             if (rootFileNames != null && !rootFileNames.isEmpty()) {
                 int limit = Math.min(rootFileNames.size(), 500);
                 for (int i = 0; i < limit; i++) {
                     String rf = rootFileNames.get(i);
                     if (rf == null || rf.isBlank()) continue;
-                    String norm = java.text.Normalizer.normalize(rf.trim(), java.text.Normalizer.Form.NFC)
+                    String trimmed = rf.trim();
+                    String norm = java.text.Normalizer.normalize(trimmed, java.text.Normalizer.Form.NFC)
                             .toLowerCase(Locale.ROOT);
-                    if (hasActiveFileByNorm(ownerUserId, parentFolderId, norm)
-                            || findActiveFolderIdByNorm(ownerUserId, parentFolderId, norm) != null) {
-                        rootFileConflicts.add(rf.trim());
-                    }
+                    rootFileDisplayByNorm.putIfAbsent(norm, trimmed);
+                    candidateNames.add(norm);
+                }
+            }
+            Set<String> conflictingNorms = findConflictingNormalizedNamesInDir(
+                    ownerUserId, parentFolderId, candidateNames);
+            List<String> topConflicts = new ArrayList<>();
+            for (Map.Entry<String, String> e : topFolderDisplayByNorm.entrySet()) {
+                if (conflictingNorms.contains(e.getKey())) {
+                    topConflicts.add(e.getValue());
+                }
+            }
+            List<String> rootFileConflicts = new ArrayList<>();
+            for (Map.Entry<String, String> e : rootFileDisplayByNorm.entrySet()) {
+                if (conflictingNorms.contains(e.getKey())) {
+                    rootFileConflicts.add(e.getValue());
                 }
             }
             return new EnsureFolderBatchResult(null, List.of(), List.of(), List.of(), topConflicts, rootFileConflicts);
@@ -635,6 +647,49 @@ public class FolderService {
         return folderId;
     }
 
+    private Set<String> findConflictingNormalizedNamesInDir(UUID ownerUserId,
+                                                             UUID parentFolderId,
+                                                             List<String> normalizedNames) {
+        if (normalizedNames == null || normalizedNames.isEmpty()) {
+            return Set.of();
+        }
+        String[] uniqueNames = normalizedNames.stream().distinct().toArray(String[]::new);
+        Set<String> conflicts = new HashSet<>();
+        jdbcTemplate.query(con -> {
+            var ps = con.prepareStatement(parentFolderId == null
+                    ? """
+                      SELECT normalized_name AS name FROM folders
+                      WHERE owner_user_id = ? AND parent_folder_id IS NULL
+                        AND folder_state = 'ACTIVE' AND normalized_name = ANY(?)
+                      UNION
+                      SELECT LOWER(display_name) AS name FROM files
+                      WHERE owner_user_id = ? AND folder_id IS NULL
+                        AND file_state = 'ACTIVE' AND LOWER(display_name) = ANY(?)
+                      """
+                    : """
+                      SELECT normalized_name AS name FROM folders
+                      WHERE owner_user_id = ? AND parent_folder_id = ?
+                        AND folder_state = 'ACTIVE' AND normalized_name = ANY(?)
+                      UNION
+                      SELECT LOWER(display_name) AS name FROM files
+                      WHERE owner_user_id = ? AND folder_id = ?
+                        AND file_state = 'ACTIVE' AND LOWER(display_name) = ANY(?)
+                      """);
+            var sqlArray = con.createArrayOf("text", uniqueNames);
+            int idx = 1;
+            ps.setObject(idx++, ownerUserId);
+            if (parentFolderId != null) ps.setObject(idx++, parentFolderId);
+            ps.setArray(idx++, sqlArray);
+            ps.setObject(idx++, ownerUserId);
+            if (parentFolderId != null) ps.setObject(idx++, parentFolderId);
+            ps.setArray(idx, sqlArray);
+            return ps;
+        }, rs -> {
+            conflicts.add(rs.getString("name"));
+        });
+        return conflicts;
+    }
+
     private UUID findActiveFolderIdByNorm(UUID ownerUserId, UUID parentFolderId, String normalizedName) {
         List<UUID> ids = parentFolderId == null
                 ? jdbcTemplate.query(
@@ -841,15 +896,16 @@ public class FolderService {
         if (folderId != null) fileArgs.add(folderId);
         if (likePattern != null) fileArgs.add(likePattern);
 
-        long totalFolders = queryCount(
-                "SELECT COUNT(*) FROM folders f WHERE f.owner_user_id = ? AND f.folder_state = 'ACTIVE' AND "
-                        + folderParentPred + folderSearchPred,
-                folderArgs.toArray());
-        long totalFiles = queryCount(
-                "SELECT COUNT(*) FROM files fi WHERE fi.owner_user_id = ? AND fi.file_state = 'ACTIVE' AND "
-                        + fileFolderPred + fileSearchPred,
-                fileArgs.toArray());
-        long total = totalFolders + totalFiles;
+        // Combined single SQL round trip for folder + file counts (zero extra RTT on cloud links).
+        List<Object> countArgs = new ArrayList<>(folderArgs.size() + fileArgs.size());
+        countArgs.addAll(folderArgs);
+        countArgs.addAll(fileArgs);
+        long total = queryCount(
+                "SELECT (SELECT COUNT(*) FROM folders f WHERE f.owner_user_id = ? AND f.folder_state = 'ACTIVE' AND "
+                        + folderParentPred + folderSearchPred
+                        + ") + (SELECT COUNT(*) FROM files fi WHERE fi.owner_user_id = ? AND fi.file_state = 'ACTIVE' AND "
+                        + fileFolderPred + fileSearchPred + ")",
+                countArgs.toArray());
         int totalPages = total == 0L ? 0 : (int) ((total + size - 1L) / size);
         int offset = (page - 1) * size;
 

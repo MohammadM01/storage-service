@@ -247,12 +247,12 @@ export function SearchCommandPalette({
       role="dialog"
       aria-modal="true"
       aria-label={mode === "guest" ? "Search local demo files" : "Global workspace search"}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-[8vh] backdrop-blur-[2px] sm:px-6 sm:pt-[11vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-3 pt-4 backdrop-blur-[2px] sm:px-6 sm:pt-[11vh]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onOpenChange(false);
       }}
     >
-      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl sm:max-h-[80dvh] dark:border-zinc-800 dark:bg-zinc-950">
         {/* Input bar */}
         <div className="flex items-center gap-2.5 border-b border-border px-4 py-3 dark:border-zinc-800/90">
           {loading ? (

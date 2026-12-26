@@ -1,6 +1,6 @@
 # High-Level Design (HLD) — OBSTRIX
 
-> **Document Status:** Architecture Reference — **Core System Implemented & Locally Verified (Phase 06)**; public cloud deployment, production SMTP provider, account-deletion recovery endpoints, MFA, and distributed rate limiting remain deferred.
+> **Document Status:** Architecture Reference — **Implemented & Live on Vercel** (two separate projects: `https://obstrix.vercel.app` + `https://obstrix-api.vercel.app` with Neon PostgreSQL, private Backblaze B2, and Brevo SMTP; ClamAV-scanned cloud uploads run locally / via `compose.prod.yaml`).
 > **Inputs:** [Requirements](01-requirements.md) · [Capacity Estimation](02-capacity-estimation.md)
 > **Scope:** Part 01 — Overall architecture, system boundaries, module responsibilities, data ownership, durable workflows, control/data plane separation, and finalized decisions (`RD-01`–`RD-05`). Database schemas, REST API contracts, Java interfaces, and LLD/class diagrams remain excluded.
 

@@ -343,7 +343,90 @@ export function SharesPage() {
             isFetching && "opacity-75"
           )}
         >
-          <div className="overflow-x-auto">
+          {/* Mobile/tablet stacked cards (zero horizontal scroll below 1280px) */}
+          <div className="divide-y divide-border xl:hidden">
+            {items.map((link) => {
+              const statusMeta = STATUS_BADGE[link.status] ?? {
+                label: link.status,
+                variant: "secondary" as const,
+              };
+              const canManage = link.status === "ACTIVE" || link.status === "EXHAUSTED";
+              return (
+                <div key={`m-${link.shareLinkId}`} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-[13.5px] font-medium text-foreground">
+                        {link.displayName}
+                      </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <Badge variant="outline" className="font-mono text-[10px] py-0">
+                          v{link.versionNumber}
+                        </Badge>
+                        <span>{ACCESS_MODE_LABELS[link.accessMode]}</span>
+                        <span>·</span>
+                        <span>{formatBytes(link.sizeBytes)}</span>
+                        {link.passwordProtected && (
+                          <span className="inline-flex items-center gap-0.5 text-primary">
+                            <Lock className="h-3 w-3" />
+                            Protected
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Badge variant={statusMeta.variant} className="shrink-0">{statusMeta.label}</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+                    <span>
+                      Downloads: <strong className="font-mono text-foreground">{link.downloadsConsumed.toLocaleString()}</strong>
+                      {" / "}
+                      {link.maxDownloads !== null ? link.maxDownloads.toLocaleString() : "∞"}
+                    </span>
+                    <span>Views: <strong className="font-mono text-foreground">{link.viewCount.toLocaleString()}</strong></span>
+                    <span>
+                      {link.status === "REVOKED" && link.revokedAt
+                        ? `Revoked ${formatRelativeDate(link.revokedAt)}`
+                        : `Expires ${formatRelativeDate(link.expiresAt)}`}
+                    </span>
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-xs"
+                        onClick={() => openEditDialog(link)}
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-xs"
+                        onClick={() => setRegenTarget(link)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Regenerate
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => setRevokeTarget(link)}
+                      >
+                        <Ban className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        Revoke
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden xl:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-xs font-medium text-muted-foreground">

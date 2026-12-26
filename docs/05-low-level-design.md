@@ -1,6 +1,6 @@
 # Low-Level Design (LLD) — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 04**)
+> **Document Status:** Implemented Reference — Java 21 / Spring Boot 4 modular monolith (`V1`–`V30`, `30` controllers, `155` mappings). Historical section labels reflect incremental evolution.
 > **Inputs:** [Requirements](01-requirements.md) · [Capacity Estimation](02-capacity-estimation.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Reliability & Deployment](hld/05-reliability-deployment.md) · [Database Design](04-database-design.md)
 > **Scope:** Java 21 / Spring Boot 4 package layout, class responsibilities, module boundaries, segregated storage ports, OOP/SOLID application, transaction boundaries, Phase 3 advanced file validation (**[Section 12](#12-obstrix-phase-3--advanced-file-validation-commonvalidation)**), and Phase 04 ClamAV malware scanning & quarantine (**[Section 13](#13-obstrix-phase-04--malware-scanning--quarantine-comobjectstoragescanning)**).
 

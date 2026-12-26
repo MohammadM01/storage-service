@@ -1,6 +1,6 @@
 # REST API Contracts — OBSTRIX
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 10** — `77` active endpoints across `22` controllers; `3` account-deletion/recovery endpoints remain Deferred)
+> **Document Status:** Implemented Reference — **30 controllers, 155 `@...Mapping` annotations** (`/api/v1/**` plus `/api/internal/maintenance`). Live on `https://obstrix-api.vercel.app` (via same-origin `/api/*` rewrite from `https://obstrix.vercel.app`).
 > **Inputs:** [Requirements](01-requirements.md) · [HLD Overview](03-hld.md) · [Core Flows](hld/01-core-file-flows.md) · [Multipart Uploads](hld/02-multipart-uploads.md) · [Security & Sharing](hld/03-security-sharing.md) · [File Lifecycle](hld/04-file-lifecycle.md) · [Database Design](04-database-design.md) · [LLD](05-low-level-design.md)
 > **Scope:** `/api/v1` REST conventions, baseline endpoint inventory, **[Phase 04 Implemented Route Supplement](#10-obstrix-phase-04--implemented-endpoint-supplement-53-active-routes)** (`52` `/api/v1/**` + `1` `/api/internal/maintenance`), RFC 9457 Problem Details contract, idempotency & concurrency guarantees, pagination/search, security/delivery headers, and Phase 3–04 validation/quarantine error codes.
 

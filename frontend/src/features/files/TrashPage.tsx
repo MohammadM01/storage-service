@@ -388,7 +388,62 @@ export function TrashPage() {
 
       {!isLoading && !isError && items.length > 0 && (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="overflow-x-auto">
+          {/* Mobile stacked cards for trashed files */}
+          <div className="divide-y divide-border md:hidden">
+            {items.map((item) => {
+              const isBusy = busyId === item.fileId;
+              const iKey = selectionKey("FILE", item.fileId);
+              return (
+                <div key={`m-${item.fileId}`} className="p-4 space-y-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={selectedKeys.has(iKey)}
+                      disabled={item.expired || bulkRestoring}
+                      onChange={() => toggleSelected("FILE", item.fileId)}
+                      aria-label={`Select ${item.displayName}`}
+                      className="mt-1 h-4 w-4 shrink-0 rounded border-border accent-primary cursor-pointer"
+                    />
+                    <FileTypeIcon filename={item.displayName} contentType={item.contentType} />
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-medium text-foreground">{item.displayName}</p>
+                      <p className="mt-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">
+                        {formatBytes(item.sizeBytes)} · Deleted {formatDateTime(item.deletedAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                    <Badge variant={item.expired ? "destructive" : "warning"}>
+                      {formatRemaining(item.remainingSeconds, item.expired)}
+                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={item.expired || isBusy}
+                        onClick={() => void handleRestore(item)}
+                        className="h-9 px-3 text-xs gap-1"
+                      >
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                        Restore
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        disabled={isBusy}
+                        onClick={() => setConfirmItem(item)}
+                        aria-label={`Permanently delete ${item.displayName}`}
+                        className="h-9 w-9 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-border bg-secondary/40 text-xs font-medium text-muted-foreground">

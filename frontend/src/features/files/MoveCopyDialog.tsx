@@ -152,21 +152,21 @@ export function MoveCopyDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!busy ? onOpenChange(next) : undefined)}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Folder className="h-4.5 w-4.5 text-primary" strokeWidth={1.75} />
-            {mode === "move" ? "Move items" : "Copy items"}
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg max-h-[calc(100dvh-1.5rem)]">
+        <DialogHeader className="shrink-0 border-b border-border/60 px-4 pt-4 pb-3 pr-12 sm:px-6 sm:pt-6 sm:pb-4">
+          <DialogTitle className="flex items-center gap-2 min-w-0">
+            <Folder className="h-4.5 w-4.5 shrink-0 text-primary" strokeWidth={1.75} />
+            <span className="truncate">{mode === "move" ? "Move items" : "Copy items"}</span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="break-words">
             Choose a destination folder for <span className="font-medium text-foreground">{itemSummaryLabel}</span>.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 sm:px-6 sm:py-4 space-y-3">
           {/* Selected path preview */}
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs">
-            <div className="min-w-0 truncate text-muted-foreground">
+          <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs">
+            <div className="min-w-0 flex-1 truncate text-muted-foreground">
               Destination:{" "}
               <span className="font-medium text-foreground">{selectedPath.join(" / ")}</span>
             </div>
@@ -174,7 +174,7 @@ export function MoveCopyDialog({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 shrink-0 gap-1 px-2 text-xs"
+              className="h-8 sm:h-7 shrink-0 gap-1 px-2 text-xs"
               disabled={busy || createBusy}
               onClick={() => {
                 setCreateError(null);
@@ -189,7 +189,7 @@ export function MoveCopyDialog({
           {/* Inline new folder form */}
           {creatingFolder && (
             <form onSubmit={(e) => void handleCreateInlineFolder(e)} className="space-y-1.5 rounded-lg border border-border bg-card p-2.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <Input
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}
@@ -197,10 +197,10 @@ export function MoveCopyDialog({
                   maxLength={255}
                   disabled={createBusy}
                   autoFocus
-                  className="h-8 text-xs"
+                  className="h-9 sm:h-8 min-w-0 flex-1 basis-full sm:basis-auto text-xs"
                   aria-label="New folder name in destination"
                 />
-                <Button type="submit" size="sm" className="h-8 text-xs" disabled={createBusy || !newFolderName.trim()}>
+                <Button type="submit" size="sm" className="h-9 sm:h-8 flex-1 sm:flex-none text-xs" disabled={createBusy || !newFolderName.trim()}>
                   {createBusy && <Loader2 className="h-3 w-3 animate-spin" />}
                   Create
                 </Button>
@@ -208,7 +208,7 @@ export function MoveCopyDialog({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-8 text-xs"
+                  className="h-9 sm:h-8 flex-1 sm:flex-none text-xs"
                   disabled={createBusy}
                   onClick={() => {
                     setCreatingFolder(false);
@@ -384,7 +384,7 @@ export function MoveCopyDialog({
           </div>
         </div>
 
-        <DialogFooter className="gap-2 sm:gap-0">
+        <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-card px-4 py-3 sm:px-6 sm:py-4">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>

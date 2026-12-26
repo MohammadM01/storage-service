@@ -233,21 +233,23 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
   return (
     <>
       <Dialog open={open} onOpenChange={handleClose}>
-        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-xl max-h-[calc(100dvh-1.5rem)]">
+          <DialogHeader className="shrink-0 border-b border-border/60 px-4 pt-4 pb-3 pr-12 sm:px-6 sm:pt-6 sm:pb-4">
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 {activeTab === "people" || isFolder ? (
                   <Users className="h-4 w-4" strokeWidth={1.75} />
                 ) : (
                   <Link2 className="h-4 w-4" strokeWidth={1.75} />
                 )}
               </span>
+              <span className="min-w-0 truncate">
               {activeTab === "people" || isFolder
                 ? `Share "${target?.displayName ?? "item"}"`
                 : created
                   ? "Share link created"
                   : "Create secure share link"}
+              </span>
             </DialogTitle>
             <DialogDescription className="pt-1 leading-relaxed">
               {target ? (
@@ -279,6 +281,7 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
             </DialogDescription>
           </DialogHeader>
 
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 sm:px-6 sm:py-4 space-y-4">
           {!isFolder && (
             <div
               role="tablist"
@@ -560,16 +563,16 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
                   <span>Share link (v{created.versionNumber})</span>
                   <span>Expires {formatDateTime(created.expiresAt)}</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
                     type="text"
                     readOnly
                     value={created.shareUrl}
                     aria-label="Generated sharing link"
                     onFocus={(e) => e.currentTarget.select()}
-                    className="h-9 flex-1 rounded-lg border border-input bg-secondary/40 px-3 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-secondary/40 px-3 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                   />
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleCopy()}>
+                  <Button type="button" variant="outline" size="sm" className="min-h-9 sm:min-h-0 shrink-0" onClick={() => void handleCopy()}>
                     {copied ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-primary" />
@@ -585,7 +588,7 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
                 </div>
               </div>
 
-              <DialogFooter className="flex-row gap-2 sm:justify-between">
+              <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-between">
                 <Button type="button" variant="outline" size="sm" onClick={() => setQrOpen(true)}>
                   <QrCode className="h-3.5 w-3.5" />
                   Show QR code
@@ -594,6 +597,7 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
               </DialogFooter>
             </div>
           )}
+          </div>
         </DialogContent>
       </Dialog>
 

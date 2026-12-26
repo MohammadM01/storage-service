@@ -1,6 +1,6 @@
 # Database Design — OBSTRIX (PostgreSQL 17)
 
-> **Document Status:** Implemented & Locally Verified (**OBSTRIX Phase 04 — Migrations `V1`–`V14`**)
+> **Document Status:** Implemented — **Migrations `V1`–`V30` (`41` tables: `39` application + `2` Spring Session JDBC)**, verified on local PostgreSQL 17 and Neon PostgreSQL 18.
 > **Inputs:** [Requirements](01-requirements.md) · [Capacity Estimation](02-capacity-estimation.md) · [HLD Overview](03-hld.md)
 > **Scope:** Sections 1–10 preserve the baseline conceptual and physical PostgreSQL 17 design (`10` core app + `2` Spring Session tables). **[Section 11](#11-obstrix-phase-04--implemented-schema-inventory-v1v14)** documents the exact implemented migration history (`V1`–`V14`: `14` application tables + `2` Spring Session JDBC tables).
 

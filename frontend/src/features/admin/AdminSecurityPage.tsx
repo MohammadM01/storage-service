@@ -206,7 +206,46 @@ export default function AdminSecurityPage() {
           </select>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
+        {/* Mobile stacked cards */}
+        <div className="divide-y divide-border rounded-xl border border-border bg-card shadow-xs md:hidden">
+          {eventsQuery.isLoading ? (
+            <p className="px-4 py-6 text-center text-xs text-muted-foreground">Loading events…</p>
+          ) : !eventsQuery.data || eventsQuery.data.items.length === 0 ? (
+            <p className="px-4 py-8 text-center text-xs text-muted-foreground">No matching security events found.</p>
+          ) : (
+            eventsQuery.data.items.map((ev) => (
+              <div key={`m-${ev.eventId}`} className="p-4 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant={ev.severity === "HIGH" || ev.severity === "CRITICAL" ? "destructive" : ev.severity === "MEDIUM" ? "warning" : "secondary"}
+                      className="text-[10px]"
+                    >
+                      {ev.severity}
+                    </Badge>
+                    <Badge variant="outline" className="text-[10px]">{ev.incidentStatus}</Badge>
+                  </div>
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    ×{ev.occurrenceCount}
+                  </span>
+                </div>
+                <p className="break-words font-medium text-foreground">{ev.eventType}</p>
+                <p className="break-words text-[11px] text-muted-foreground">{ev.description}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="min-w-0 text-[11px] text-muted-foreground">
+                    <p className="break-all font-mono">{ev.affectedEmail ?? "—"}</p>
+                    <p className="font-mono tabular-nums">{formatDateTime(ev.lastSeenAt)}</p>
+                  </div>
+                  <Button size="sm" variant="outline" className="h-9 shrink-0" onClick={() => openIncident(ev)}>
+                    Inspect
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto rounded-xl border border-border bg-card shadow-xs">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border bg-muted/40 text-muted-foreground">
               <tr>

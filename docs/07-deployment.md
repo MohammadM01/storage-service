@@ -275,38 +275,23 @@ Use [compose.prod.yaml](../compose.prod.yaml) with `.env.prod` (copied from `.en
 
 ---
 
-## 13. Vercel Hobby Compatibility & Standalone `/demo` Deployment
+## 13. Live Vercel Two-Project Deployment (`obstrix.vercel.app` + `obstrix-api.vercel.app`)
 
-### Full-Stack Vercel Hobby Feasibility: **BLOCKED** (₹0 / No Credit Card + Live ClamAV)
+OBSTRIX is deployed across **two independent Vercel Hobby projects** backed by **Neon PostgreSQL**, **private Backblaze B2**, and **Brevo TLS SMTP**:
 
-`vercel.json` passes strict validation against `https://openapi.vercel.sh/vercel.json` (`jsonschema 4.26.0`, `0` errors). However, running the **full OBSTRIX stack with mandatory live ClamAV** on Vercel Hobby (`₹0`, no credit card) is **blocked** by platform architecture constraints:
+| Vercel Project | Root Directory | Config File | Live URL |
+| :--- | :--- | :--- | :--- |
+| Frontend SPA (Vite) | `frontend` | `frontend/vercel.json` | `https://obstrix.vercel.app` |
+| Backend Container (Java 21) | `backend` | `backend/vercel.json` + `backend/Dockerfile` | `https://obstrix-api.vercel.app` |
 
-| Requirement | Vercel Hobby Reality | Status |
-| :--- | :--- | :--- |
-| Multi-service HTTP routing (`frontend` + `backend` container) | Supported (`services` + `runtime: "container"` + `rewrites`) | PASS |
-| Container resources & duration | Fixed `2 GB RAM / 1 vCPU`, `300s` max duration, scales to zero | PASS (API only) |
-| Private ClamAV sidecar + persistent `/var/lib/clamav` | **No persistent volumes**; `services.<name>.bindings` supports `"format": "url"` (HTTP/HTTPS only), not private raw TCP (`3310`); `clamav/clamav:1.5.5-debian-unprivileged` uses `~991 MiB` idle RAM (`~1.5–1.9 GiB` FreshClam reload peak) | **BLOCKED** |
-| Public/external ClamAV over TCP | Unsafe — `ClamAvTcpScanner` speaks raw unauthenticated TCP without TLS (never expose publicly, never send user files to third-party public scanners, never disable scanning) | **BLOCKED** |
-| Hobby Cron frequency | Once per day minimum (`0 3 * * *`) — transient outage recovery waits up to 24h without an always-on worker | LIMITED |
-| Monthly Hobby quotas | `360 GB-hours` provisioned memory, `4 CPU-hours` active CPU, `1,000,000` invocations, `100 GB` transfer; non-commercial use only | LIMITED |
-
-> **Full-stack deployment path:** Use `compose.prod.yaml` (Section 12) on a single **≥4 GB RAM, 2 vCPU US-East host** (near Neon `us-east-2` and B2 `us-east-005`) so `clamav` stays private on `obstrix_prod_internal` with persistent signatures and active workers.
-
-### Viable ₹0 / No-Credit-Card Option: Standalone `/demo` on Vercel Hobby
-
-The browser-local `/demo` workspace (`10 MB` IndexedDB, zero `/api/v1/` calls, zero database/B2/ClamAV dependency) deploys cleanly on Vercel Hobby with full functionality for portfolio visitors:
-
-1. **Project settings in Vercel Dashboard:**
-   - **Framework Preset:** `Vite`
-   - **Root Directory:** `frontend`
-   - **Build Command:** `npm run build`
-   - **Output Directory:** `dist`
-   - **Region:** `iad1` (Washington, D.C. — closest to Neon `us-east-2` if later paired with an external backend)
-   - **Config file:** Copy `frontend/vercel.demo.json` over `frontend/vercel.json` (or point the project config to it). It redirects `/` → `/demo`, rewrites SPA paths to `/index.html`, caches `/assets/*` as `immutable`, marks `/index.html` `no-store`, and applies strict least-privilege CSP (`connect-src 'self'`).
-   - **Environment variables:** None required for standalone `/demo`.
-2. **If deploying full-stack with an external private ClamAV + Neon + B2 later (root `vercel.json`):**
-   - **Root Directory:** `.` (repository root, using root `vercel.json` defining `frontend` and `backend` services).
-   - **Required env var names (never commit values):** `SPRING_PROFILES_ACTIVE=cloud,prod`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE=verify-full`, `FLYWAY_ENABLED=false`, `STORAGE_S3_ENABLED=true`, `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_CORS_ALLOWED_ORIGINS`, `APP_PUBLIC_BASE_URL`, `SESSION_COOKIE_SECURE=true`, `FORWARD_HEADERS_STRATEGY=framework`, `SESSION_TRUSTED_PROXIES`, `MFA_ENCRYPTION_KEY_ID`, `MFA_ENCRYPTION_KEY`, `RATE_LIMIT_STORE=postgres`, `RATE_LIMIT_HMAC_SECRET`, `CRON_SECRET` (min 32 chars — Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`), `EMAIL_FROM_ADDRESS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_AUTH=true`, `SMTP_STARTTLS=true`, `MALWARE_SCAN_ENABLED=true`, `CLAMAV_HOST`, `CLAMAV_PORT`.
-   - **Backblaze B2 CORS:** Add the Vercel production HTTPS origin (`https://<project>.vercel.app` or custom domain) with methods `GET, PUT, HEAD`, allowed headers `Content-Type, x-amz-checksum-sha256`, exposed header `ETag`, max age `300`.
-   - **SMTP:** Use a free TLS transactional SMTP relay (e.g., Resend/Brevo SMTP on port `587` with `SMTP_AUTH=true` and `SMTP_STARTTLS=true`; never Mailpit).
-   - **Verification & Rollback:** Confirm `/` loads `/demo` (or auth shell), zero console/CSP errors, security headers present via `curl -I`, and `GET /api/internal/maintenance` returns `401` without `CRON_SECRET`. Roll back via Vercel Deployments → **Promote to Production** on the previous immutable deployment.
+### Key Architecture Details
+- **Same-origin API proxy:** `frontend/vercel.json` rewrites `/api/(.*)` → `https://obstrix-api.vercel.app/api/$1` *before* the SPA fallback `/(.*)` → `/index.html`, keeping `HttpOnly; SameSite=Lax; Secure` session cookies and CSRF tokens same-origin on `https://obstrix.vercel.app`.
+- **Content Security Policy:** allows `https://*.backblazeb2.com` in `img-src`, `media-src`, and `connect-src` for direct private B2 downloads, image previews, and HTTP `206` MP4 streaming.
+- **Explicit Vercel proxy IP resolution:** `VERCEL_PROXY_MODE=true` instructs `IpAddressMasker` to read the rightmost valid IP literal from Vercel-managed `x-vercel-forwarded-for` (falling back to `x-real-ip`), allowing empty `SESSION_TRUSTED_PROXIES` strictly on Vercel while keeping wildcards rejected and IPv4 `/24` + IPv6 `/48` masking intact. Never enable `VERCEL_PROXY_MODE=true` on unproxied hosts.
+- **Restricted upload mode (ClamAV constraint):** Vercel Hobby Container Runtime has fixed `2 GB` ephemeral RAM, no persistent `/var/lib/clamav` volume, and HTTP/HTTPS-only service bindings (no private raw TCP `3310`). Setting `MALWARE_SCAN_ENABLED=true` + `MALWARE_SCAN_RESTRICTED_MODE=true` keeps auth, Brevo email verification, admin approval, browsing, search, sharing, previews/downloads of existing `CLEAN` files, and the `10 MB` local `/demo` workspace live while every cloud upload/part/verify endpoint fails closed with HTTP **`503 SCANNER_UNAVAILABLE`** before touching storage.
+- **Scale-to-zero maintenance:** `backend/vercel.json` triggers `GET /api/internal/maintenance` daily (`0 3 * * *`) with `Authorization: Bearer <CRON_SECRET>`.
+- **Verified live flows:** login, Brevo SMTP email verification, and admin approval verified against the live deployment.
+- **Minimal required backend environment variables (`22` total; never commit values):** `SPRING_PROFILES_ACTIVE`, `PORT`, `VERCEL_PROXY_MODE`, `MALWARE_SCAN_RESTRICTED_MODE`, `APP_PUBLIC_BASE_URL`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_CORS_ALLOWED_ORIGINS`, `MFA_ENCRYPTION_KEY_ID`, `MFA_ENCRYPTION_KEY`, `RATE_LIMIT_HMAC_SECRET`, `CRON_SECRET`, `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM_ADDRESS`.
+- **Full-scan hosting option:** deploy `compose.prod.yaml` (Section 12) on a single `≥4 GB RAM, 2 vCPU` US-East Docker host to run private ClamAV `1.5.5` alongside Spring Boot and enable scanned cloud uploads.
+- **Optional standalone `/demo` template:** `frontend/vercel.demo.json` remains available if deploying the `10 MB` browser-local IndexedDB workspace without a backend.
+- **Rollback:** use Vercel Deployments → **Promote to Production** on the previous immutable frontend or backend deployment.

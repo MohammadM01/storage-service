@@ -277,24 +277,44 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Theme-matched subtle scrollbars */
+/* Theme-matched subtle scrollbars on desktop AND touch/mobile (prevents harsh white default bars in dark mode) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
 @media (hover: hover) {
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
   ::-webkit-scrollbar-thumb {
-    background: var(--border);
-    border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--border-strong);
     border: 2px solid transparent;
     background-clip: padding-box;
   }
+}
+
+/* Smooth momentum touch scrolling inside scrollable panels */
+.overflow-y-auto,
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
 }

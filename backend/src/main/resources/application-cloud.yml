@@ -18,9 +18,9 @@ spring:
       maximum-pool-size: ${DB_POOL_MAX_SIZE:8}
       minimum-idle: ${DB_POOL_MIN_IDLE:0}
       connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:25000}
-      # Release idle connections quickly so serverless PostgreSQL can auto-suspend.
-      idle-timeout: ${DB_IDLE_TIMEOUT_MS:60000}
-      max-lifetime: ${DB_MAX_LIFETIME_MS:300000}
+      # Release idle connections after short pause while avoiding thrashing TLS+SCRAM handshakes between clicks.
+      idle-timeout: ${DB_IDLE_TIMEOUT_MS:180000}
+      max-lifetime: ${DB_MAX_LIFETIME_MS:600000}
       keepalive-time: 0
       # Enforce verified TLS (via Java default truststore) and SCRAM channel binding in PgJDBC.
       data-source-properties:
@@ -28,6 +28,7 @@ spring:
         sslfactory: ${DB_SSLFACTORY:org.postgresql.ssl.DefaultJavaSSLFactory}
         channelBinding: ${DB_CHANNEL_BINDING:require}
         prepareThreshold: 5
+        reWriteBatchedInserts: true
 
   flyway:
     # Run V1-V30 explicitly against the direct PostgreSQL URL before deployment — never on serverless cold starts.
@@ -133,6 +134,12 @@ malware:
     port: ${CLAMAV_PORT:3310}
     max-signature-age-hours: ${CLAMAV_MAX_SIGNATURE_AGE_HOURS:72}
     worker-enabled: ${MALWARE_SCAN_WORKER_ENABLED:false}
+
+management:
+  health:
+    # Skip live SMTP TCP/TLS handshakes to external relays (e.g. Brevo) on readiness probes.
+    mail:
+      enabled: ${MAIL_HEALTH_ENABLED:false}
 
 logging:
   level:

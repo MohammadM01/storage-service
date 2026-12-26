@@ -519,47 +519,104 @@ export function FilePreviewDialog({
         )}
 
         {showInfo && (
-          <aside className="hidden w-72 shrink-0 border-l border-zinc-800 bg-zinc-900/95 p-5 text-xs text-zinc-300 md:block">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              File information
-            </h3>
-            <dl className="mt-4 space-y-3">
-              <div>
-                <dt className="text-zinc-500">Name</dt>
-                <dd className="mt-0.5 break-all font-medium text-zinc-100">{item.displayName}</dd>
-              </div>
-              <div>
-                <dt className="text-zinc-500">Type</dt>
-                <dd className="mt-0.5 font-mono text-[11px] text-zinc-200">{item.contentType}</dd>
-              </div>
-              <div>
-                <dt className="text-zinc-500">Size</dt>
-                <dd className="mt-0.5 font-mono text-zinc-200 tabular-nums">
-                  {formatBytes(item.sizeBytes)} ({item.sizeBytes.toLocaleString()} bytes)
-                </dd>
-              </div>
-              <div>
-                <dt className="text-zinc-500">Storage</dt>
-                <dd className="mt-0.5 text-zinc-200">
-                  {item.source === "guest" ? "Browser-local (IndexedDB)" : "OBSTRIX private cloud"}
-                </dd>
-              </div>
-              {item.updatedAt && (
+          <>
+            <aside className="hidden w-72 shrink-0 border-l border-zinc-800 bg-zinc-900/95 p-5 text-xs text-zinc-300 md:block overflow-y-auto">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                File information
+              </h3>
+              <dl className="mt-4 space-y-3">
                 <div>
-                  <dt className="text-zinc-500">Modified</dt>
-                  <dd className="mt-0.5 text-zinc-200">{formatDateTime(item.updatedAt)}</dd>
+                  <dt className="text-zinc-500">Name</dt>
+                  <dd className="mt-0.5 break-all font-medium text-zinc-100">{item.displayName}</dd>
                 </div>
-              )}
-              {item.sha256 && (
                 <div>
-                  <dt className="text-zinc-500">SHA-256</dt>
-                  <dd className="mt-0.5 break-all font-mono text-[10px] leading-relaxed text-zinc-400">
-                    {item.sha256}
+                  <dt className="text-zinc-500">Type</dt>
+                  <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-200">{item.contentType}</dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">Size</dt>
+                  <dd className="mt-0.5 font-mono text-zinc-200 tabular-nums">
+                    {formatBytes(item.sizeBytes)} ({item.sizeBytes.toLocaleString()} bytes)
                   </dd>
                 </div>
-              )}
-            </dl>
-          </aside>
+                <div>
+                  <dt className="text-zinc-500">Storage</dt>
+                  <dd className="mt-0.5 text-zinc-200">
+                    {item.source === "guest" ? "Browser-local (IndexedDB)" : "OBSTRIX private cloud"}
+                  </dd>
+                </div>
+                {item.updatedAt && (
+                  <div>
+                    <dt className="text-zinc-500">Modified</dt>
+                    <dd className="mt-0.5 text-zinc-200">{formatDateTime(item.updatedAt)}</dd>
+                  </div>
+                )}
+                {item.sha256 && (
+                  <div>
+                    <dt className="text-zinc-500">SHA-256</dt>
+                    <dd className="mt-0.5 break-all font-mono text-[10px] leading-relaxed text-zinc-400">
+                      {item.sha256}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            </aside>
+
+            {/* Mobile info bottom sheet */}
+            <aside className="md:hidden fixed inset-x-0 bottom-0 z-40 max-h-[60dvh] overflow-y-auto rounded-t-2xl border-t border-zinc-700 bg-zinc-900 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-xs text-zinc-300 shadow-2xl">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  File information
+                </h3>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Close file info"
+                  onClick={() => setShowInfo(false)}
+                  className="text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+              <dl className="space-y-2.5">
+                <div>
+                  <dt className="text-zinc-500">Name</dt>
+                  <dd className="mt-0.5 break-all font-medium text-zinc-100">{item.displayName}</dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">Type</dt>
+                  <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-200">{item.contentType}</dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">Size</dt>
+                  <dd className="mt-0.5 font-mono text-zinc-200 tabular-nums">
+                    {formatBytes(item.sizeBytes)} ({item.sizeBytes.toLocaleString()} bytes)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">Storage</dt>
+                  <dd className="mt-0.5 text-zinc-200">
+                    {item.source === "guest" ? "Browser-local (IndexedDB)" : "OBSTRIX private cloud"}
+                  </dd>
+                </div>
+                {item.updatedAt && (
+                  <div>
+                    <dt className="text-zinc-500">Modified</dt>
+                    <dd className="mt-0.5 text-zinc-200">{formatDateTime(item.updatedAt)}</dd>
+                  </div>
+                )}
+                {item.sha256 && (
+                  <div>
+                    <dt className="text-zinc-500">SHA-256</dt>
+                    <dd className="mt-0.5 break-all font-mono text-[10px] leading-relaxed text-zinc-400">
+                      {item.sha256}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            </aside>
+          </>
         )}
       </div>
     </div>

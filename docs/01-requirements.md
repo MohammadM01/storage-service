@@ -1,6 +1,6 @@
 # Requirements Specification — OBSTRIX
 
-> **Document Status:** Implemented Baseline (OBSTRIX Phase 06 — **Locally Verified; Not Publicly Deployed**)
+> **Document Status:** Implemented Baseline — **Live on Vercel (`https://obstrix.vercel.app`)** in restricted-upload mode (`MALWARE_SCAN_RESTRICTED_MODE=true`); full ClamAV scanning verified locally. Current schema: `V1`–`V30` (`41` tables).
 > **Architecture Direction:** Modular monolith (single monorepo `storage-service`)
 > **Verified Technology Stack:** Java `21` LTS, Spring Boot `4.2.1`, Maven Wrapper, PostgreSQL `17.12`, Spring Security `7.2.1` (server-side JDBC sessions), Spring Data JPA, Spring Mail, Flyway (`V1`–`V16`), SeaweedFS `4.58`, AWS SDK for Java v2 `2.61.4`, Apache Tika Core `4.3.0`, ClamAV `1.5.5`, Mailpit `v1.35.1` (dev SMTP), React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.4`, Tailwind CSS `4.3.5`, Docker Compose.
 
