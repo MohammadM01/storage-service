@@ -131,12 +131,13 @@ async function main() {
   const tStart = Date.now();
   console.log("Creating Vercel Sandbox build session (zero customer data)...");
   const createBody = {
+    ...(PROJECT_ID ? { projectId: PROJECT_ID } : {}),
     resources: { vcpus: Number.isFinite(VCPUS) && VCPUS >= 1 && VCPUS <= 4 ? VCPUS : 2 },
     timeout: 600_000,
     persistent: false,
     networkPolicy: { mode: "allow-all" },
   };
-  const created = await apiJson("POST", "/v2/sandboxes", createBody, PROJECT_ID ? { projectId: PROJECT_ID } : {});
+  const created = await apiJson("POST", "/v2/sandboxes", createBody);
   const sessionId =
     created?.session?.id || created?.sandbox?.id || created?.sandbox?.sessionId || created?.sessionId || created?.id;
   if (!sessionId) {
@@ -179,7 +180,7 @@ async function main() {
     if (PRUNE_OLD) {
       try {
         const listRes = await apiJson("GET", "/v2/sandboxes/snapshots", undefined, {
-          ...(PROJECT_ID ? { projectId: PROJECT_ID } : {}),
+          ...(PROJECT_ID ? { project: PROJECT_ID } : {}),
           sortOrder: "desc",
           limit: "20",
         });

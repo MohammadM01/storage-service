@@ -322,14 +322,32 @@ export async function uploadCollaborativeFile(params: {
     `/api/v1/shared-with-me/uploads/multipart/${uploadId}/complete`
   );
   let finalSession = completeRes.data;
-  if (finalSession.sessionState === "PENDING_VERIFICATION" || finalSession.sessionState === "PENDING_SCAN") {
+  const MAX_VERIFY_POLLS = 60;
+  for (
+    let poll = 0;
+    poll < MAX_VERIFY_POLLS &&
+    (finalSession.sessionState === "PENDING_VERIFICATION" ||
+      finalSession.sessionState === "COMPLETING" ||
+      finalSession.sessionState === "PENDING_SCAN");
+    poll++
+  ) {
+    if (poll > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    onProgress?.(
+      95,
+      finalSession.sessionState === "PENDING_SCAN" ? "Scanning for malware…" : "Verifying checksum…"
+    );
     const verifyRes = await apiClient.post<MultipartSession>(
       `/api/v1/shared-with-me/uploads/multipart/${uploadId}/verify`
     );
     finalSession = verifyRes.data;
   }
-  if (finalSession.sessionState === "FAILED") {
-    throw new Error(finalSession.errorCode ?? "Collaborative upload failed during verification or scan.");
+  if (finalSession.sessionState !== "COMPLETED") {
+    throw new Error(
+      finalSession.errorCode ??
+        `Collaborative upload did not finish (status: ${finalSession.sessionState}).`
+    );
   }
   onProgress?.(100, "Done");
   return {
