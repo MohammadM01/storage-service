@@ -121,6 +121,7 @@ export function UploadQueuePanel() {
     retryGroupFailed,
     dismissGroup,
     resumeServerSession,
+    resumeServerProcessing,
     cancelServerSession,
     cancelUpload,
     retryUpload,
@@ -369,6 +370,11 @@ export function UploadQueuePanel() {
                   const isExpanded = expandedGroups.has(grp.groupId);
                   const retryableFailed = gItems.filter((it) => it.status === "failed" && it.retryable).length;
 
+                  const displayTotalFiles =
+                    grp.needsReselection && gItems.length === 0 ? grp.totalFiles : gItems.length;
+                  const displayTotalBytes =
+                    grp.needsReselection && gItems.length === 0 ? grp.totalBytes : totalBytes;
+
                   return (
                     <li key={`grp-${grp.groupId}`} className="bg-muted/15 px-4 py-3 space-y-2">
                       <div className="flex items-start justify-between gap-2">
@@ -421,8 +427,15 @@ export function UploadQueuePanel() {
                               </Badge>
                             </div>
                             <p className="text-[11px] text-muted-foreground truncate">
-                              to {grp.destinationLabel} · {completed}/{gItems.length} files
-                              {totalBytes > 0 ? ` · ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}` : ""}
+                              to {grp.destinationLabel} ·{" "}
+                              {grp.needsReselection && gItems.length === 0
+                                ? `${displayTotalFiles} file${displayTotalFiles === 1 ? "" : "s"} awaiting reselection`
+                                : `${completed}/${displayTotalFiles} files`}
+                              {displayTotalBytes > 0
+                                ? grp.needsReselection && gItems.length === 0
+                                  ? ` · ${formatBytes(displayTotalBytes)}`
+                                  : ` · ${formatBytes(uploadedBytes)} / ${formatBytes(displayTotalBytes)}`
+                                : ""}
                               {activeSpeed > 0 ? ` · ${formatBytes(Math.round(activeSpeed))}/s` : ""}
                               {eta ? ` · ${eta}` : ""}
                             </p>
@@ -754,6 +767,10 @@ export function UploadQueuePanel() {
                   s.expectedSizeBytes > 0
                     ? Math.round((s.verifiedBytes / s.expectedSizeBytes) * 100)
                     : 0;
+                const isServerProcessing =
+                  s.sessionState === "PENDING_VERIFICATION" ||
+                  s.sessionState === "COMPLETING" ||
+                  s.sessionState === "PENDING_SCAN";
                 const canReselect = s.sessionState === "UPLOADING";
                 return (
                   <li key={s.uploadId} className="px-4 py-3 space-y-2">
@@ -773,14 +790,18 @@ export function UploadQueuePanel() {
                         </p>
                       </div>
                       <Badge
-                        variant={s.sessionState === "PENDING_VERIFICATION" ? "secondary" : "warning"}
+                        variant={isServerProcessing ? "secondary" : "warning"}
                         className="text-[10px] py-0 shrink-0"
                       >
-                        {s.sessionState === "PENDING_VERIFICATION" ? "Verifying" : s.sessionState}
+                        {s.sessionState === "PENDING_SCAN"
+                          ? "Scanning"
+                          : isServerProcessing
+                            ? "Verifying"
+                            : s.sessionState}
                       </Badge>
                     </div>
 
-                    <Progress value={pct} className="h-1.5" label={`Saved progress for ${s.filename}`} />
+                    <Progress value={isServerProcessing ? 99 : pct} className="h-1.5" label={`Saved progress for ${s.filename}`} />
 
                     <div className="flex items-center gap-2 pt-0.5">
                       {canReselect && (
@@ -793,6 +814,21 @@ export function UploadQueuePanel() {
                         >
                           <Upload className="h-3 w-3" />
                           Reselect file to resume
+                        </Button>
+                      )}
+                      {isServerProcessing && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => {
+                            setTab("active");
+                            void resumeServerProcessing(s);
+                          }}
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Resume {s.sessionState === "PENDING_SCAN" ? "scan" : "verification"}
                         </Button>
                       )}
                       <Button
