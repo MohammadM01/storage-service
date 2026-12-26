@@ -2,7 +2,13 @@ import { apiClient } from "@/api/client";
 import { storageClient } from "@/api/storageClient";
 import type { FileUploadResponse } from "@/features/files/types";
 import { fetchTransferConfig, type MultipartSession, type PresignedPartResponse } from "@/features/uploads/multipartApi";
-import { computeFileSha256 } from "@/features/uploads/hashFile";
+import { computeBlobSha256Fast, computeFileSha256 } from "@/features/uploads/hashFile";
+import {
+  isConstrainedUploadDevice,
+  MAX_PARALLEL_PARTS,
+  MAX_PARALLEL_PARTS_MOBILE,
+  selectOptimalPartSizeBytes,
+} from "@/lib/constants";
 import { encodeUploadFilename, generateIdempotencyKey } from "@/lib/format";
 import type {
   BatchShareResult,
@@ -209,14 +215,6 @@ export async function ensureSharedFolderBatch(
   return res.data;
 }
 
-async function computeBlobSha256Hex(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 /**
  * Uploads a file into an authorized shared folder or as a new version of an authorized shared file.
  * Automatically switches to collaborative direct multipart when DIRECT_ONLY_TRANSFERS is enabled.
@@ -273,13 +271,19 @@ export async function uploadCollaborativeFile(params: {
     return { fileId: res.data.fileId, displayName: res.data.displayName };
   }
 
-  // Collaborative direct multipart flow (cloud-hybrid / B2 direct-only mode).
+  // Collaborative direct multipart flow (cloud-hybrid / B2 direct-only mode):
+  // optimized with fast Web Crypto SHA-256, adaptive chunk sizing, batch presign, parallel PUT, and batch confirm.
   onProgress?.(5, "Computing checksum…");
-  const expectedSha256 = await computeFileSha256(file, {});
+  const expectedSha256 =
+    file.size <= 64 * 1024 * 1024
+      ? await computeBlobSha256Fast(file)
+      : await computeFileSha256(file, {});
   const initHeaders: Record<string, string> = { "Idempotency-Key": idempotencyKey };
   if (ifMatch) initHeaders["If-Match"] = ifMatch;
+  const constrained = isConstrainedUploadDevice();
+  const plannedPartSize = selectOptimalPartSizeBytes(file.size, constrained);
 
-  onProgress?.(15, "Starting shared upload…");
+  onProgress?.(12, "Starting shared upload…");
   const initRes = await apiClient.post<MultipartSession>(
     "/api/v1/shared-with-me/uploads/multipart",
     {
@@ -290,31 +294,71 @@ export async function uploadCollaborativeFile(params: {
       expectedSha256,
       contentType: file.type || undefined,
       duplicatePolicy: targetFileId ? "NEW_VERSION" : "KEEP_BOTH",
+      partSizeBytes: plannedPartSize,
     },
     { headers: initHeaders }
   );
   const session = initRes.data;
   const { uploadId, partSizeBytes, totalParts } = session;
 
-  for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
-    const start = (partNumber - 1) * partSizeBytes;
-    const end = Math.min(start + partSizeBytes, file.size);
-    const slice = file.slice(start, end);
-    const partSha = await computeBlobSha256Hex(slice);
+  const partSpecs = await Promise.all(
+    Array.from({ length: totalParts }, async (_, idx) => {
+      const partNumber = idx + 1;
+      const start = idx * partSizeBytes;
+      const end = Math.min(start + partSizeBytes, file.size);
+      const slice = file.slice(start, end);
+      const partSha = totalParts === 1 ? expectedSha256 : await computeBlobSha256Fast(slice);
+      return { partNumber, slice, partSha };
+    })
+  );
 
-    const signRes = await apiClient.post<PresignedPartResponse>(
-      `/api/v1/shared-with-me/uploads/multipart/${uploadId}/parts/${partNumber}/presign`,
-      { expectedPartSizeBytes: slice.size, partSha256: partSha }
+  // Batch-presign all parts (slices of 32).
+  const signedByPart = new Map<number, PresignedPartResponse>();
+  for (let i = 0; i < partSpecs.length; i += 32) {
+    const chunkSpecs = partSpecs.slice(i, i + 32);
+    const signRes = await apiClient.post<{ uploadId: string; parts: PresignedPartResponse[] }>(
+      `/api/v1/shared-with-me/uploads/multipart/${uploadId}/parts/presign-batch`,
+      {
+        parts: chunkSpecs.map((p) => ({
+          partNumber: p.partNumber,
+          expectedPartSizeBytes: p.slice.size,
+          partSha256: p.partSha,
+        })),
+      }
     );
-    const putRes = await storageClient.put(signRes.data.uploadUrl, slice, {
-      headers: signRes.data.requiredHeaders,
-    });
-    const etag = typeof putRes.headers?.etag === "string" ? putRes.headers.etag : undefined;
+    for (const s of signRes.data.parts) signedByPart.set(s.partNumber, s);
+  }
+
+  // Parallel PUT lanes (4 desktop / 2 mobile).
+  const lanes = Math.min(constrained ? MAX_PARALLEL_PARTS_MOBILE : MAX_PARALLEL_PARTS, totalParts);
+  const confirmItems: Array<{ partNumber: number; etag?: string; partSha256: string }> = [];
+  let cursor = 0;
+  let completed = 0;
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= partSpecs.length) break;
+        const p = partSpecs[idx];
+        const signed = signedByPart.get(p.partNumber);
+        if (!signed) throw new Error(`Missing presigned URL for part ${p.partNumber}`);
+        const putRes = await storageClient.put(signed.uploadUrl, p.slice, {
+          headers: signed.requiredHeaders,
+        });
+        const etag = typeof putRes.headers?.etag === "string" ? putRes.headers.etag : undefined;
+        confirmItems.push({ partNumber: p.partNumber, etag, partSha256: p.partSha });
+        completed++;
+        onProgress?.(Math.min(90, 15 + Math.round((completed / totalParts) * 75)), "Uploading to shared folder…");
+      }
+    })
+  );
+
+  // Batch-confirm all uploaded parts with ONE authoritative B2 ListParts call per 32 parts.
+  for (let i = 0; i < confirmItems.length; i += 32) {
     await apiClient.post(
-      `/api/v1/shared-with-me/uploads/multipart/${uploadId}/parts/${partNumber}/confirm`,
-      { partSha256: partSha, etag }
+      `/api/v1/shared-with-me/uploads/multipart/${uploadId}/parts/confirm-batch`,
+      { parts: confirmItems.slice(i, i + 32) }
     );
-    onProgress?.(Math.min(90, 15 + Math.round((partNumber / totalParts) * 70)), "Uploading to shared folder…");
   }
 
   onProgress?.(92, "Verifying & scanning…");

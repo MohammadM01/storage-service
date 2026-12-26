@@ -22,7 +22,11 @@ import com.objectstorage.storage.ObjectStreamHandle;
 import com.objectstorage.storage.StorageProperties;
 import com.objectstorage.storage.StorageResult;
 import com.objectstorage.storage.StorageUrlSigner;
+import com.objectstorage.upload.DirectMultipartService.BatchConfirmResult;
+import com.objectstorage.upload.DirectMultipartService.BatchPresignResult;
+import com.objectstorage.upload.DirectMultipartService.ConfirmBatchItem;
 import com.objectstorage.upload.DirectMultipartService.ConfirmPartResult;
+import com.objectstorage.upload.DirectMultipartService.PresignBatchItem;
 import com.objectstorage.upload.DirectMultipartService.PresignedPartDto;
 import com.objectstorage.upload.MultipartUploadService.CompleteResult;
 import com.objectstorage.upload.MultipartUploadService.InitiateResult;
@@ -126,6 +130,12 @@ class SharedWithMeController {
     }
 
     record ConfirmPartRequest(String partSha256, String etag) {
+    }
+
+    record PresignBatchRequest(java.util.List<PresignBatchItem> parts) {
+    }
+
+    record ConfirmBatchRequest(java.util.List<ConfirmBatchItem> parts) {
     }
 
     record SharedDownloadResponse(
@@ -606,6 +616,34 @@ class SharedWithMeController {
                 principal.userId(), uploadId, partNumber,
                 req != null ? req.partSha256() : null,
                 req != null ? req.etag() : null);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(confirmed);
+    }
+
+    @PostMapping("/uploads/multipart/{uploadId}/parts/presign-batch")
+    ResponseEntity<BatchPresignResult> presignPartsBatch(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("uploadId") UUID uploadId,
+            @RequestBody PresignBatchRequest req) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
+        BatchPresignResult signed = collaborativeWriteService.presignPartsBatch(
+                principal.userId(), uploadId, req != null ? req.parts() : java.util.List.of());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Referrer-Policy", "no-referrer")
+                .body(signed);
+    }
+
+    @PostMapping("/uploads/multipart/{uploadId}/parts/confirm-batch")
+    ResponseEntity<BatchConfirmResult> confirmPartsBatch(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("uploadId") UUID uploadId,
+            @RequestBody ConfirmBatchRequest req) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        BatchConfirmResult confirmed = collaborativeWriteService.confirmPartsBatch(
+                principal.userId(), uploadId, req != null ? req.parts() : java.util.List.of());
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(confirmed);

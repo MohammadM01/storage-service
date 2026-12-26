@@ -6,7 +6,11 @@ import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
 import com.objectstorage.scanning.UploadAvailabilityGuard;
 import com.objectstorage.storage.StorageProperties;
+import com.objectstorage.upload.DirectMultipartService.BatchConfirmResult;
+import com.objectstorage.upload.DirectMultipartService.BatchPresignResult;
+import com.objectstorage.upload.DirectMultipartService.ConfirmBatchItem;
 import com.objectstorage.upload.DirectMultipartService.ConfirmPartResult;
+import com.objectstorage.upload.DirectMultipartService.PresignBatchItem;
 import com.objectstorage.upload.DirectMultipartService.PresignedPartDto;
 import com.objectstorage.upload.DirectMultipartService.TransferConfigDto;
 import com.objectstorage.upload.MultipartUploadService.CompleteResult;
@@ -119,6 +123,16 @@ class MultipartUploadController {
     record ConfirmPartRequest(
             String etag,
             String partSha256
+    ) {
+    }
+
+    record PresignBatchRequest(
+            List<PresignBatchItem> parts
+    ) {
+    }
+
+    record ConfirmBatchRequest(
+            List<ConfirmBatchItem> parts
     ) {
     }
 
@@ -253,6 +267,36 @@ class MultipartUploadController {
                 partNumber,
                 request != null ? request.partSha256() : null,
                 request != null ? request.etag() : null);
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/{uploadId}/parts/presign-batch")
+    ResponseEntity<BatchPresignResult> presignPartsBatch(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("uploadId") UUID uploadId,
+            @RequestBody PresignBatchRequest request) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        requireUploadsAvailable();
+        BatchPresignResult signed = directMultipartService.presignPartsBatch(
+                principal.userId(),
+                uploadId,
+                request != null ? request.parts() : List.of());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("Pragma", "no-cache")
+                .body(signed);
+    }
+
+    @PostMapping("/{uploadId}/parts/confirm-batch")
+    ResponseEntity<BatchConfirmResult> confirmPartsBatch(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable("uploadId") UUID uploadId,
+            @RequestBody ConfirmBatchRequest request) {
+        Objects.requireNonNull(principal, "Authenticated principal is required");
+        BatchConfirmResult result = directMultipartService.confirmPartsBatch(
+                principal.userId(),
+                uploadId,
+                request != null ? request.parts() : List.of());
         return ResponseEntity.ok(result);
     }
 

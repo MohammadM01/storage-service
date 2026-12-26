@@ -49,6 +49,7 @@ import java.util.UUID;
 public class DirectMultipartService {
 
     static final int MAX_PART_PRESIGN_PER_MIN = 240;
+    static final int MAX_BATCH_PARTS = 32;
     private static final Duration PRESIGN_RATE_WINDOW = Duration.ofMinutes(1);
 
     private final JdbcTemplate jdbcTemplate;
@@ -132,6 +133,35 @@ public class DirectMultipartService {
             int partNumber,
             long sizeBytes,
             String verificationState,
+            long verifiedBytes,
+            int completedParts,
+            int totalParts
+    ) {
+    }
+
+    public record PresignBatchItem(
+            int partNumber,
+            Long expectedPartSizeBytes,
+            String partSha256
+    ) {
+    }
+
+    public record BatchPresignResult(
+            UUID uploadId,
+            List<PresignedPartDto> parts
+    ) {
+    }
+
+    public record ConfirmBatchItem(
+            int partNumber,
+            String etag,
+            String partSha256
+    ) {
+    }
+
+    public record BatchConfirmResult(
+            UUID uploadId,
+            int confirmedCount,
             long verifiedBytes,
             int completedParts,
             int totalParts
@@ -478,6 +508,389 @@ public class DirectMultipartService {
                 partNumber,
                 actual.sizeBytes(),
                 "VERIFIED",
+                out.verifiedBytes(),
+                out.completedParts(),
+                ctx.totalParts());
+    }
+
+    /**
+     * Batch-presigns up to {@value #MAX_BATCH_PARTS} multipart parts in ONE DB round trip and
+     * zero remote storage calls (AWS SDK v2 {@code S3Presigner} signs locally via HMAC-SHA256).
+     * Never logs or persists signed URLs.
+     */
+    public BatchPresignResult presignPartsBatch(UUID ownerUserId,
+                                                UUID uploadId,
+                                                List<PresignBatchItem> rawItems) {
+        Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
+        Objects.requireNonNull(uploadId, "uploadId must not be null");
+        if (rawItems == null || rawItems.isEmpty() || rawItems.size() > MAX_BATCH_PARTS) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-batch", "Invalid Batch Size",
+                    "parts must contain between 1 and " + MAX_BATCH_PARTS + " entries.", "INVALID_REQUEST");
+        }
+
+        StorageProperties props = storagePropsProvider.getIfAvailable();
+        StorageUrlSigner signer = urlSignerProvider.getIfAvailable();
+        if (props == null || !props.directUploadsEnabled() || signer == null) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT, "direct-upload-disabled", "Direct Uploads Unavailable",
+                    "Direct pre-signed uploads are disabled. Use the proxied part upload endpoint.",
+                    "DIRECT_TRANSFER_DISABLED");
+        }
+
+        var limit = rateLimiter.tryConsumeTokenBucket("mp:presign:user:" + ownerUserId, MAX_PART_PRESIGN_PER_MIN, PRESIGN_RATE_WINDOW);
+        if (!limit.allowed()) {
+            throw new RateLimitExceededException(limit.retryAfterSeconds());
+        }
+
+        Map<Integer, String> shaByPart = new java.util.LinkedHashMap<>();
+        Map<Integer, Long> declaredSizeByPart = new java.util.HashMap<>();
+        for (PresignBatchItem item : rawItems) {
+            if (item == null || item.partNumber() < 1) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-part-number", "Invalid Part Number",
+                        "Each partNumber must be a positive integer.", "INVALID_PART_NUMBER");
+            }
+            String sha = validateRequiredPartSha256(item.partSha256());
+            String prev = shaByPart.putIfAbsent(item.partNumber(), sha);
+            if (prev != null && !prev.equals(sha)) {
+                throw partConflict(item.partNumber());
+            }
+            declaredSizeByPart.put(item.partNumber(), item.expectedPartSizeBytes());
+        }
+
+        record SignBatchCtx(
+                String objectKey,
+                String providerUploadId,
+                long expectedFileSize,
+                int partSize,
+                int totalParts,
+                UUID fileId,
+                UUID versionId,
+                String filename,
+                Duration ttl
+        ) {
+        }
+
+        SignBatchCtx ctx = tx.execute(status -> {
+            if (!authService.isUserActive(ownerUserId)) {
+                throw accountDisabled();
+            }
+            Map<String, Object> r = loadOwnedMultipartSession(ownerUserId, uploadId);
+            String state = (String) r.get("session_state");
+            if (!"UPLOADING".equals(state)) {
+                throw new ApiException(HttpStatus.CONFLICT, "upload-state-conflict", "Upload State Conflict",
+                        "Cannot sign parts when session state is " + state + ".", "UPLOAD_STATE_CONFLICT");
+            }
+            Instant now = nowMicros();
+            Instant expiresAt = ((Timestamp) r.get("expires_at")).toInstant();
+            if (!now.isBefore(expiresAt)) {
+                throw sessionExpired();
+            }
+            int totalParts = ((Number) r.get("total_parts")).intValue();
+            long expectedFileSize = ((Number) r.get("expected_size_bytes")).longValue();
+            int partSize = ((Number) r.get("part_size_bytes")).intValue();
+            for (Map.Entry<Integer, String> e : shaByPart.entrySet()) {
+                int pn = e.getKey();
+                if (pn < 1 || pn > totalParts) {
+                    throw invalidPartNumber(totalParts);
+                }
+                long expectedLen = MultipartUploadService.expectedPartSize(expectedFileSize, partSize, totalParts, pn);
+                Long declared = declaredSizeByPart.get(pn);
+                if (declared != null && declared != expectedLen) {
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "size-mismatch", "Part Size Mismatch",
+                            "Expected part " + pn + " size is " + expectedLen + " bytes.", "SIZE_MISMATCH");
+                }
+            }
+
+            // Single query checking existing VERIFIED parts for the entire batch!
+            String placeholders = String.join(",", java.util.Collections.nCopies(shaByPart.size(), "?"));
+            Object[] qArgs = new Object[shaByPart.size() + 1];
+            qArgs[0] = uploadId;
+            int qi = 1;
+            for (int pn : shaByPart.keySet()) qArgs[qi++] = pn;
+            List<Map<String, Object>> existingRows = jdbcTemplate.queryForList(
+                    "SELECT part_number, verification_state, sha256_hex FROM upload_parts WHERE upload_id = ? AND part_number IN (" + placeholders + ")",
+                    qArgs);
+            for (Map<String, Object> er : existingRows) {
+                if ("VERIFIED".equals(er.get("verification_state"))) {
+                    int pn = ((Number) er.get("part_number")).intValue();
+                    String oldSha = (String) er.get("sha256_hex");
+                    String reqSha = shaByPart.get(pn);
+                    if (oldSha != null && !oldSha.equals(reqSha)) {
+                        throw partConflict(pn);
+                    }
+                }
+            }
+
+            Duration remaining = Duration.between(now, expiresAt);
+            Duration ttl = remaining.compareTo(S3UrlSignerAdapter.MAX_UPLOAD_PART_TTL) < 0
+                    ? remaining
+                    : S3UrlSignerAdapter.MAX_UPLOAD_PART_TTL;
+            if (ttl.compareTo(Duration.ofSeconds(1)) < 0) {
+                throw sessionExpired();
+            }
+            String providerUploadId = (String) r.get("provider_upload_id");
+            if (providerUploadId == null || providerUploadId.isBlank()) {
+                throw uploadNotFound();
+            }
+            return new SignBatchCtx(
+                    (String) r.get("object_key"),
+                    providerUploadId,
+                    expectedFileSize,
+                    partSize,
+                    totalParts,
+                    (UUID) r.get("target_file_id"),
+                    (UUID) r.get("target_version_id"),
+                    (String) r.get("declared_filename"),
+                    ttl);
+        });
+
+        if (ctx == null) {
+            throw uploadNotFound();
+        }
+
+        List<PresignedPartDto> signedParts = new java.util.ArrayList<>(shaByPart.size());
+        for (Map.Entry<Integer, String> e : shaByPart.entrySet()) {
+            int pn = e.getKey();
+            long expectedLen = MultipartUploadService.expectedPartSize(ctx.expectedFileSize(), ctx.partSize(), ctx.totalParts(), pn);
+            String expectedBase64 = Base64.getEncoder().encodeToString(HexFormat.of().parseHex(e.getValue()));
+            StorageUrlSigner.PresignedRequest signed = signer.presignUploadPart(
+                    ctx.objectKey(),
+                    ctx.providerUploadId(),
+                    pn,
+                    expectedLen,
+                    expectedBase64,
+                    ctx.ttl());
+            signedParts.add(new PresignedPartDto(
+                    uploadId,
+                    pn,
+                    signed.url().toString(),
+                    signed.method(),
+                    signed.requiredHeaders(),
+                    signed.expiresAt(),
+                    expectedLen));
+        }
+
+        activityService.recordEventBestEffort(
+                ownerUserId, ctx.fileId(), ctx.versionId(), uploadId, ctx.filename(),
+                ActivityEventType.DIRECT_PART_URL_ISSUED, null, null, null);
+
+        return new BatchPresignResult(uploadId, signedParts);
+    }
+
+    /**
+     * Authoritatively confirms up to {@value #MAX_BATCH_PARTS} directly uploaded parts using ONE
+     * single provider {@code ListParts} call (outside any DB transaction) and ONE batch upsert
+     * transaction — eliminating N-1 redundant B2 round trips and DB queries on large uploads.
+     */
+    public BatchConfirmResult confirmPartsBatch(UUID ownerUserId,
+                                                UUID uploadId,
+                                                List<ConfirmBatchItem> rawItems) {
+        Objects.requireNonNull(ownerUserId, "ownerUserId must not be null");
+        Objects.requireNonNull(uploadId, "uploadId must not be null");
+        if (rawItems == null || rawItems.isEmpty() || rawItems.size() > MAX_BATCH_PARTS) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-batch", "Invalid Batch Size",
+                    "parts must contain between 1 and " + MAX_BATCH_PARTS + " entries.", "INVALID_REQUEST");
+        }
+        MultipartStoragePort mpStorage = multipartStorageProvider.getIfAvailable();
+        if (mpStorage == null) {
+            throw storageUnavailable();
+        }
+
+        record NormalizedItem(int partNumber, String reportedEtag, String reportedSha) {}
+        Map<Integer, NormalizedItem> itemsByPart = new java.util.LinkedHashMap<>();
+        for (ConfirmBatchItem item : rawItems) {
+            if (item == null || item.partNumber() < 1) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-part-number", "Invalid Part Number",
+                        "Each partNumber must be a positive integer.", "INVALID_PART_NUMBER");
+            }
+            itemsByPart.put(item.partNumber(),
+                    new NormalizedItem(item.partNumber(), item.etag(), parseOptionalSha256(item.partSha256())));
+        }
+
+        record BatchCtx(
+                String objectKey,
+                String providerUploadId,
+                long expectedFileSize,
+                int partSize,
+                int totalParts,
+                long fencingToken,
+                UUID fileId,
+                UUID versionId,
+                String filename
+        ) {
+        }
+
+        BatchCtx ctx = tx.execute(status -> {
+            if (!authService.isUserActive(ownerUserId)) {
+                throw accountDisabled();
+            }
+            Map<String, Object> r = loadOwnedMultipartSession(ownerUserId, uploadId);
+            String state = (String) r.get("session_state");
+            if (!"UPLOADING".equals(state)) {
+                throw new ApiException(HttpStatus.CONFLICT, "upload-state-conflict", "Upload State Conflict",
+                        "Cannot confirm parts when session state is " + state + ".", "UPLOAD_STATE_CONFLICT");
+            }
+            Instant expiresAt = ((Timestamp) r.get("expires_at")).toInstant();
+            if (!nowMicros().isBefore(expiresAt)) {
+                throw sessionExpired();
+            }
+            int totalParts = ((Number) r.get("total_parts")).intValue();
+            for (int pn : itemsByPart.keySet()) {
+                if (pn < 1 || pn > totalParts) {
+                    throw invalidPartNumber(totalParts);
+                }
+            }
+            String providerUploadId = (String) r.get("provider_upload_id");
+            if (providerUploadId == null || providerUploadId.isBlank()) {
+                throw uploadNotFound();
+            }
+            return new BatchCtx(
+                    (String) r.get("object_key"),
+                    providerUploadId,
+                    ((Number) r.get("expected_size_bytes")).longValue(),
+                    ((Number) r.get("part_size_bytes")).intValue(),
+                    totalParts,
+                    ((Number) r.get("fencing_token")).longValue(),
+                    (UUID) r.get("target_file_id"),
+                    (UUID) r.get("target_version_id"),
+                    (String) r.get("declared_filename"));
+        });
+
+        if (ctx == null) {
+            throw uploadNotFound();
+        }
+
+        // ONE authoritative provider ListParts call for the entire batch (outside DB tx)!
+        StorageResult<List<MultipartPartInfo>> listRes =
+                mpStorage.listParts(ctx.objectKey(), ctx.providerUploadId());
+        if (!listRes.isSuccess()) {
+            if (listRes.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
+                throw sessionExpired();
+            }
+            throw storageUnavailable();
+        }
+
+        Map<Integer, MultipartPartInfo> providerParts = new java.util.HashMap<>();
+        for (MultipartPartInfo info : listRes.value()) {
+            providerParts.put(info.partNumber(), info);
+        }
+
+        List<MultipartPartInfo> verifiedActual = new java.util.ArrayList<>(itemsByPart.size());
+        for (NormalizedItem item : itemsByPart.values()) {
+            int pn = item.partNumber();
+            MultipartPartInfo actual = providerParts.get(pn);
+            if (actual == null) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY, "part-not-found-in-storage", "Part Not Found",
+                        "Part " + pn + " was not found in object storage yet.", "INCOMPLETE_MANIFEST");
+            }
+            long expectedLen = MultipartUploadService.expectedPartSize(ctx.expectedFileSize(), ctx.partSize(), ctx.totalParts(), pn);
+            if (actual.sizeBytes() != expectedLen) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY, "size-mismatch", "Part Size Mismatch",
+                        "Stored part size (" + actual.sizeBytes() + ") does not match expected size ("
+                                + expectedLen + ").", "SIZE_MISMATCH");
+            }
+            if (actual.eTag() == null || actual.eTag().isBlank()) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY, "missing-provider-etag", "Invalid Part Receipt",
+                        "Storage provider did not supply a valid ETag for part " + pn + ".", "INCOMPLETE_MANIFEST");
+            }
+            if (item.reportedEtag() != null && !item.reportedEtag().isBlank()
+                    && !normalizeEtag(item.reportedEtag()).equals(normalizeEtag(actual.eTag()))) {
+                throw partConflict(pn);
+            }
+            verifiedActual.add(actual);
+        }
+
+        record BatchTxOut(int confirmedCount, long verifiedBytes, int completedParts) {}
+
+        BatchTxOut out = tx.execute(status -> {
+            List<Object[]> sessionCheck = jdbcTemplate.query("""
+                    SELECT session_state, fencing_token FROM upload_sessions
+                    WHERE upload_id = ? AND owner_user_id = ?
+                    """, (rs, i) -> new Object[]{rs.getString(1), rs.getLong(2)}, uploadId, ownerUserId);
+            if (sessionCheck.isEmpty() || !"UPLOADING".equals(sessionCheck.get(0)[0])
+                    || ((Number) sessionCheck.get(0)[1]).longValue() != ctx.fencingToken()) {
+                throw new ApiException(HttpStatus.CONFLICT, "upload-state-conflict", "Upload State Conflict",
+                        "Upload session changed state before part confirmation finished.", "UPLOAD_STATE_CONFLICT");
+            }
+
+            String placeholders = String.join(",", java.util.Collections.nCopies(itemsByPart.size(), "?"));
+            Object[] qArgs = new Object[itemsByPart.size() + 1];
+            qArgs[0] = uploadId;
+            int qi = 1;
+            for (int pn : itemsByPart.keySet()) qArgs[qi++] = pn;
+            Map<Integer, Map<String, Object>> existingByPart = new java.util.HashMap<>();
+            List<Map<String, Object>> existingRows = jdbcTemplate.queryForList(
+                    "SELECT part_number, verification_state, etag, sha256_hex FROM upload_parts WHERE upload_id = ? AND part_number IN (" + placeholders + ")",
+                    qArgs);
+            for (Map<String, Object> er : existingRows) {
+                existingByPart.put(((Number) er.get("part_number")).intValue(), er);
+            }
+
+            Instant now = nowMicros();
+            Timestamp ts = Timestamp.from(now);
+            List<Object[]> upsertArgs = new java.util.ArrayList<>();
+            long newBytes = 0L;
+            for (MultipartPartInfo actual : verifiedActual) {
+                int pn = actual.partNumber();
+                NormalizedItem item = itemsByPart.get(pn);
+                Map<String, Object> existing = existingByPart.get(pn);
+                if (existing != null && "VERIFIED".equals(existing.get("verification_state"))) {
+                    String oldEtag = (String) existing.get("etag");
+                    String oldSha = (String) existing.get("sha256_hex");
+                    if (oldEtag != null && !normalizeEtag(oldEtag).equals(normalizeEtag(actual.eTag()))) {
+                        throw partConflict(pn);
+                    }
+                    if (oldSha != null && item.reportedSha() != null && !oldSha.equals(item.reportedSha())) {
+                        throw partConflict(pn);
+                    }
+                    continue;
+                }
+                upsertArgs.add(new Object[]{uploadId, pn, actual.sizeBytes(), actual.eTag(), item.reportedSha(), ts});
+                newBytes += actual.sizeBytes();
+            }
+
+            if (!upsertArgs.isEmpty()) {
+                jdbcTemplate.batchUpdate("""
+                        INSERT INTO upload_parts (upload_id, part_number, size_bytes, etag, sha256_hex, verification_state, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'VERIFIED', ?)
+                        ON CONFLICT (upload_id, part_number) DO UPDATE SET
+                            size_bytes = EXCLUDED.size_bytes,
+                            etag = EXCLUDED.etag,
+                            sha256_hex = COALESCE(EXCLUDED.sha256_hex, upload_parts.sha256_hex),
+                            verification_state = 'VERIFIED',
+                            updated_at = EXCLUDED.updated_at
+                        """, upsertArgs);
+                jdbcTemplate.update("""
+                        UPDATE upload_sessions
+                        SET last_activity_at = GREATEST(last_activity_at, ?),
+                            updated_at = GREATEST(updated_at, ?)
+                        WHERE upload_id = ? AND session_state = 'UPLOADING' AND fencing_token = ?
+                        """, ts, ts, uploadId, ctx.fencingToken());
+                activityService.recordMultipartEvent(
+                        ownerUserId, ctx.fileId(), ctx.versionId(), uploadId, ctx.filename(),
+                        ActivityEventType.DIRECT_PART_CONFIRMED, newBytes, null, null);
+            }
+
+            Map<String, Object> stats = jdbcTemplate.queryForMap("""
+                    SELECT COALESCE(SUM(size_bytes), 0) AS vb, COUNT(*) AS cp
+                    FROM upload_parts
+                    WHERE upload_id = ? AND verification_state = 'VERIFIED'
+                    """, uploadId);
+            return new BatchTxOut(
+                    verifiedActual.size(),
+                    ((Number) stats.get("vb")).longValue(),
+                    ((Number) stats.get("cp")).intValue());
+        });
+
+        if (out == null) {
+            throw uploadNotFound();
+        }
+        return new BatchConfirmResult(
+                uploadId,
+                out.confirmedCount(),
                 out.verifiedBytes(),
                 out.completedParts(),
                 ctx.totalParts());

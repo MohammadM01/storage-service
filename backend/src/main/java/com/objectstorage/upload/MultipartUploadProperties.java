@@ -22,12 +22,13 @@ public record MultipartUploadProperties(
 ) {
     public static final int EIGHT_MIB = 8 * 1024 * 1024;
     public static final int FIVE_MIB = 5 * 1024 * 1024;
+    public static final int MAX_PART_SIZE_BYTES = 32 * 1024 * 1024;
     public static final long SIMPLE_MAX_BYTES = 100L * 1024 * 1024;
     public static final long MULTIPART_MAX_BYTES = 1024L * 1024 * 1024;
     public static final int MAX_CONCURRENT_UPLOADS = 3;
 
     public MultipartUploadProperties {
-        if (defaultPartSizeBytes < FIVE_MIB || defaultPartSizeBytes > 16 * 1024 * 1024) {
+        if (defaultPartSizeBytes < FIVE_MIB || defaultPartSizeBytes > MAX_PART_SIZE_BYTES) {
             defaultPartSizeBytes = EIGHT_MIB;
         }
         if (verificationPollIntervalMs <= 0L) {

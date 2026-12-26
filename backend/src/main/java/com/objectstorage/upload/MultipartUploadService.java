@@ -1613,9 +1613,9 @@ public class MultipartUploadService {
         if (requested == null) {
             return properties.defaultPartSizeBytes();
         }
-        if (requested < MultipartUploadProperties.FIVE_MIB || requested > 16 * 1024 * 1024) {
+        if (requested < MultipartUploadProperties.FIVE_MIB || requested > MultipartUploadProperties.MAX_PART_SIZE_BYTES) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-part-size", "Invalid Part Size",
-                    "partSizeBytes must be between 5 MiB and 16 MiB.", "INVALID_REQUEST");
+                    "partSizeBytes must be between 5 MiB and 32 MiB.", "INVALID_REQUEST");
         }
         return requested;
     }

@@ -341,6 +341,22 @@ public class CollaborativeWriteService {
                 ref.ownerUserId(), uploadId, partNumber, reportedSha256Hex, reportedEtag);
     }
 
+    public DirectMultipartService.BatchPresignResult presignPartsBatch(
+            UUID actorUserId,
+            UUID uploadId,
+            List<DirectMultipartService.PresignBatchItem> items) {
+        SessionOwnershipRef ref = requireAuthorizedSessionForWrite(actorUserId, uploadId);
+        return directMultipartService.presignPartsBatch(ref.ownerUserId(), uploadId, items);
+    }
+
+    public DirectMultipartService.BatchConfirmResult confirmPartsBatch(
+            UUID actorUserId,
+            UUID uploadId,
+            List<DirectMultipartService.ConfirmBatchItem> items) {
+        SessionOwnershipRef ref = requireAuthorizedSessionForWrite(actorUserId, uploadId);
+        return directMultipartService.confirmPartsBatch(ref.ownerUserId(), uploadId, items);
+    }
+
     public PartUploadResult uploadPart(UUID actorUserId,
                                        UUID uploadId,
                                        int partNumber,

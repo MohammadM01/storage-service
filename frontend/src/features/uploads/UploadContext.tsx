@@ -25,31 +25,37 @@ import type { FileUploadResponse } from "@/features/files/types";
 import { QUOTA_QUERY_KEY } from "@/features/quota/api";
 import { useWorkspaceBootstrap } from "@/features/workspace/WorkspaceBootstrapContext";
 import {
-  DEFAULT_MULTIPART_PART_SIZE_BYTES,
+  isConstrainedUploadDevice,
   MAX_CONCURRENT_UPLOADS,
   MAX_PARALLEL_PARTS,
+  MAX_PARALLEL_PARTS_MOBILE,
   MAX_SIMPLE_UPLOAD_BYTES,
+  selectOptimalPartSizeBytes,
 } from "@/lib/constants";
 import { toApiClientError } from "@/lib/errors";
 import { encodeUploadFilename, generateIdempotencyKey } from "@/lib/format";
-import { computeFileSha256 } from "./hashFile";
+import { computeBlobSha256Fast, computeFileSha256 } from "./hashFile";
 import {
   cancelMultipartSession,
   completeMultipartSession,
   confirmMultipartPart,
+  confirmMultipartPartsBatch,
   fetchTransferConfig,
   getMultipartSession,
   initiateMultipartUpload,
   listResumableSessions,
   pauseMultipartSession,
   presignMultipartPart,
+  presignMultipartPartsBatch,
   removeLocalResumableRef,
   RESUMABLE_UPLOADS_QUERY_KEY,
   resumeMultipartSession,
   saveLocalResumableRef,
   uploadMultipartPart,
   verifyMultipartSession,
+  type BatchConfirmItemInput,
   type MultipartSession,
+  type PresignedPartResponse,
   type ResumableSessionSummary,
 } from "./multipartApi";
 import type { FolderUploadConfirmPlan } from "./FolderUploadPreviewDialog";
@@ -61,8 +67,14 @@ const RETRY_BASE_MS = 1_500;
 const RETRY_CAP_MS = 15_000;
 const VERIFY_POLL_INTERVAL_MS = 2_000;
 const ENSURE_BATCH_CHUNK_SIZE = 200;
-const MAX_GLOBAL_MULTIPART_PARTS = 4;
+const PRESIGN_BATCH_SIZE = 32;
+const CONFIRM_BATCH_SIZE = 4;
+const PROGRESS_EMIT_INTERVAL_MS = 100;
 const UPLOAD_GROUPS_STORAGE_PREFIX = "obstrix-upload-groups:";
+
+function globalMultipartPartBudget(): number {
+  return isConstrainedUploadDevice() ? 4 : 6;
+}
 
 function uploadGroupsStorageKey(userId: string): string {
   return `${UPLOAD_GROUPS_STORAGE_PREFIX}${userId}`;
@@ -245,7 +257,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
   const acquireMultipartPartSlot = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     if (signal.aborted) return false;
-    if (activeMultipartPartsRef.current < MAX_GLOBAL_MULTIPART_PARTS) {
+    if (activeMultipartPartsRef.current < globalMultipartPartBudget()) {
       activeMultipartPartsRef.current += 1;
       return true;
     }
@@ -644,7 +656,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       let expectedSha = item.expectedSha256;
 
       try {
-        // 1. Compute full-file SHA-256 in a Web Worker using bounded 4 MiB File.slice() chunks.
+        // 1. Compute full-file SHA-256 (hardware Web Crypto for <= 64 MiB; bounded 4 MiB worker otherwise).
+        const constrained = isConstrainedUploadDevice();
+        const plannedPartSize = selectOptimalPartSizeBytes(item.file.size, constrained);
         if (!expectedSha) {
           updateItem(item.id, {
             status: "hashing",
@@ -654,13 +668,17 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             errorMessage: undefined,
             errorCode: undefined,
           });
-          expectedSha = await computeFileSha256(item.file, {
-            signal,
-            onProgress: (done, total) => {
-              const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-              updateItem(item.id, { progress: pct, uploadedBytes: 0 });
-            },
-          });
+          if (item.file.size <= 64 * 1024 * 1024) {
+            expectedSha = await computeBlobSha256Fast(item.file, { signal });
+          } else {
+            expectedSha = await computeFileSha256(item.file, {
+              signal,
+              onProgress: (done, total) => {
+                const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+                updateItem(item.id, { progress: pct, uploadedBytes: 0 });
+              },
+            });
+          }
           updateItem(item.id, { expectedSha256: expectedSha, progress: 0 });
         }
 
@@ -678,7 +696,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             folderId: isShared ? item.sharedTarget!.folderId : item.destinationFolderId ?? undefined,
             ifMatch: item.ifMatch,
             idempotencyKey: item.idempotencyKey,
-            partSizeBytes: DEFAULT_MULTIPART_PART_SIZE_BYTES,
+            partSizeBytes: plannedPartSize,
             shared: isShared,
           });
           sessionId = session.uploadId;
@@ -721,35 +739,45 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         const totalParts = session.totalParts;
         const missingQueue = [...session.missingPartNumbers].sort((a, b) => a - b);
 
-        // Authoritative acknowledged bytes from backend manifest.
+        // Authoritative acknowledged bytes from backend manifest + smooth monotonic in-flight tracking.
         let confirmedBytes = session.verifiedBytes;
         let completedPartsCount = session.completedPartNumbers.length;
         const inFlightProgress = new Map<number, number>();
+        let uploadedNotYetConfirmedBytes = 0;
+        let maxDisplayedBytes = confirmedBytes;
         let emaSpeed: number | null = null;
         let lastSpeedTs = performance.now();
         let lastObservedTotal = confirmedBytes;
+        let lastEmitTs = 0;
 
-        const emitProgress = (statusOverride?: UploadQueueItem["status"]) => {
+        const emitProgress = (statusOverride?: UploadQueueItem["status"], force = false) => {
+          const now = performance.now();
           let activeSum = 0;
           for (const v of inFlightProgress.values()) activeSum += v;
-          const totalLoaded = Math.min(totalBytes, confirmedBytes + activeSum);
-          const now = performance.now();
+          const totalLoaded = Math.min(totalBytes, confirmedBytes + uploadedNotYetConfirmedBytes + activeSum);
+          if (totalLoaded > maxDisplayedBytes) {
+            maxDisplayedBytes = totalLoaded;
+          }
+          if (!force && !statusOverride && now - lastEmitTs < PROGRESS_EMIT_INTERVAL_MS) {
+            return;
+          }
+          lastEmitTs = now;
           const dtSec = (now - lastSpeedTs) / 1000;
-          if (dtSec >= 0.3 && totalLoaded > lastObservedTotal) {
-            const inst = (totalLoaded - lastObservedTotal) / dtSec;
+          if (dtSec >= 0.3 && maxDisplayedBytes > lastObservedTotal) {
+            const inst = (maxDisplayedBytes - lastObservedTotal) / dtSec;
             emaSpeed = emaSpeed === null ? inst : emaSpeed * 0.65 + inst * 0.35;
             lastSpeedTs = now;
-            lastObservedTotal = totalLoaded;
+            lastObservedTotal = maxDisplayedBytes;
           }
-          const remaining = Math.max(0, totalBytes - totalLoaded);
+          const remaining = Math.max(0, totalBytes - maxDisplayedBytes);
           const eta = emaSpeed && emaSpeed > 0 ? Math.ceil(remaining / emaSpeed) : null;
-          const pct = totalBytes > 0 ? Math.min(99, Math.round((confirmedBytes / totalBytes) * 100)) : 0;
+          const pct = totalBytes > 0 ? Math.min(99, Math.round((maxDisplayedBytes / totalBytes) * 100)) : 0;
           updateItem(item.id, {
             serverUploadId: session.uploadId,
             partSizeBytes: partSize,
             totalParts,
             completedParts: completedPartsCount,
-            uploadedBytes: confirmedBytes,
+            uploadedBytes: maxDisplayedBytes,
             progress: pct,
             speedBytesPerSec: emaSpeed,
             etaSeconds: eta,
@@ -757,20 +785,149 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           });
         };
 
-        emitProgress("uploading");
+        emitProgress("uploading", true);
 
-        // 3. Upload missing parts with bounded concurrency (MAX_PARALLEL_PARTS) & retry w/ jitter.
+        // 3. Pipelined adaptive upload: fast SHA-256 (zero duplicate hash on 1-part files),
+        //    batch-presign prefetch, adaptive parallel PUT lanes, and batched B2 ListParts confirms.
+        const partShaCache = new Map<number, string>();
+        const presignedCache = new Map<number, PresignedPartResponse>();
+        let batchConfirmSupported = true;
+        const pendingConfirms: Array<BatchConfirmItemInput & { bytes: number }> = [];
+        let flushChain: Promise<void> = Promise.resolve();
+
+        // Single-part files already have their exact SHA-256 — skip redundant re-hashing completely.
+        if (totalParts === 1 && expectedSha) {
+          partShaCache.set(1, expectedSha);
+        }
+
+        const getPartSha = async (partNo: number, chunk: Blob): Promise<string> => {
+          const cached = partShaCache.get(partNo);
+          if (cached) return cached;
+          const sha = await computeBlobSha256Fast(chunk, { signal });
+          partShaCache.set(partNo, sha);
+          return sha;
+        };
+
+        // Prefetch signed URLs in batches of up to 32 (1 DB query, 0 remote B2 calls).
+        const prefetchPresignedUrls = async (partNumbers: number[]) => {
+          if (!directUploadsEnabledRef.current || partNumbers.length === 0) return;
+          for (let offset = 0; offset < partNumbers.length; offset += PRESIGN_BATCH_SIZE) {
+            if (signal.aborted || pausedIdsRef.current.has(item.id)) return;
+            const sliceNums = partNumbers.slice(offset, offset + PRESIGN_BATCH_SIZE);
+            const batchInput = await Promise.all(
+              sliceNums.map(async (partNo) => {
+                const { start, end } = partByteRange(totalBytes, partSize, partNo);
+                const chunk = item.file.slice(start, end);
+                const sha = await getPartSha(partNo, chunk);
+                return { partNumber: partNo, expectedPartSizeBytes: chunk.size, partSha256: sha };
+              })
+            );
+            try {
+              const batchResp = await presignMultipartPartsBatch({
+                uploadId: session.uploadId,
+                parts: batchInput,
+                shared: isShared,
+                signal,
+              });
+              for (const p of batchResp.parts) {
+                presignedCache.set(p.partNumber, p);
+              }
+            } catch (err) {
+              const apiErr = toApiClientError(err);
+              if (apiErr.status === 404 || apiErr.status === 405) {
+                // Older backend without batch endpoint; fall back cleanly to single /presign.
+                return;
+              }
+              if (apiErr.errorCode === "DIRECT_TRANSFER_DISABLED" && !directOnlyTransfersRef.current) {
+                directUploadsEnabledRef.current = false;
+                return;
+              }
+              // Non-fatal prefetch error: individual lanes will retry via single /presign.
+              return;
+            }
+          }
+        };
+
+        // Flush pending part confirmations in ONE batched B2 ListParts call + ONE DB batch upsert.
+        const flushConfirms = (forceAll = false): Promise<void> => {
+          const run = async () => {
+            while (pendingConfirms.length > 0 && (forceAll || pendingConfirms.length >= CONFIRM_BATCH_SIZE)) {
+              const batch = pendingConfirms.splice(0, PRESIGN_BATCH_SIZE);
+              const batchBytes = batch.reduce((acc, b) => acc + b.bytes, 0);
+              if (batchConfirmSupported) {
+                try {
+                  const res = await confirmMultipartPartsBatch({
+                    uploadId: session.uploadId,
+                    parts: batch.map(({ partNumber, etag, partSha256 }) => ({
+                      partNumber,
+                      etag,
+                      partSha256,
+                    })),
+                    shared: isShared,
+                    signal,
+                  });
+                  confirmedBytes = res.verifiedBytes;
+                  completedPartsCount = res.completedParts;
+                  uploadedNotYetConfirmedBytes = Math.max(0, uploadedNotYetConfirmedBytes - batchBytes);
+                  emitProgress("uploading", true);
+                  continue;
+                } catch (err) {
+                  const apiErr = toApiClientError(err);
+                  if (apiErr.status === 404 || apiErr.status === 405) {
+                    batchConfirmSupported = false;
+                  } else if (!apiErr.isRetryable) {
+                    throw err;
+                  }
+                }
+              }
+              // Single-part confirmation fallback.
+              for (const b of batch) {
+                const res = await confirmMultipartPart({
+                  uploadId: session.uploadId,
+                  partNumber: b.partNumber,
+                  etag: b.etag,
+                  partSha256Hex: b.partSha256,
+                  shared: isShared,
+                  signal,
+                });
+                confirmedBytes = res.verifiedBytes;
+                completedPartsCount = res.completedParts;
+                uploadedNotYetConfirmedBytes = Math.max(0, uploadedNotYetConfirmedBytes - b.bytes);
+                emitProgress("uploading", true);
+              }
+            }
+          };
+          flushChain = flushChain.then(run, run);
+          return flushChain;
+        };
+
+        // Adaptive concurrency controller (desktop: starts 4, bounds 2–6; mobile: starts 2, bounds 2–4).
+        const maxLanes = constrained ? 4 : 6;
+        const minLanes = 2;
+        let activeLaneTarget = constrained ? MAX_PARALLEL_PARTS_MOBILE : MAX_PARALLEL_PARTS;
+        let activeWorkers = 0;
+        let recentErrors = 0;
         let cursor = 0;
         let fatalError: unknown = null;
 
-        const workerLoop = async () => {
+        if (missingQueue.length > 0 && session.sessionState === "UPLOADING") {
+          // Prefetch first batch of signed URLs immediately so all lanes start saturating bandwidth together.
+          await prefetchPresignedUrls(missingQueue.slice(0, PRESIGN_BATCH_SIZE));
+        }
+
+        const workerLoop = async (workerIndex: number) => {
           while (!fatalError && !signal.aborted && !pausedIdsRef.current.has(item.id)) {
+            if (workerIndex >= activeLaneTarget) {
+              // Yield quietly when adaptive backoff stepped concurrency down.
+              await sleep(250, signal);
+              continue;
+            }
             const idx = cursor++;
             if (idx >= missingQueue.length) break;
             const partNo = missingQueue[idx];
             const { start, end } = partByteRange(totalBytes, partSize, partNo);
             const chunk = item.file.slice(start, end);
-            const partSha = await computeFileSha256(chunk, { signal });
+            const partSha = await getPartSha(partNo, chunk);
 
             let attempt = 0;
             let uploaded = false;
@@ -783,17 +940,21 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                 if (hasSlot) releaseMultipartPartSlot();
                 return;
               }
+              activeWorkers++;
               try {
                 if (!useProxied) {
-                  // Direct browser -> object storage flow (signed URL stays strictly in local memory).
-                  const signed = await presignMultipartPart({
-                    uploadId: session.uploadId,
-                    partNumber: partNo,
-                    expectedPartSizeBytes: chunk.size,
-                    partSha256Hex: partSha,
-                    shared: isShared,
-                    signal,
-                  });
+                  let signed = presignedCache.get(partNo);
+                  if (!signed || refreshedExpiredUrl) {
+                    signed = await presignMultipartPart({
+                      uploadId: session.uploadId,
+                      partNumber: partNo,
+                      expectedPartSizeBytes: chunk.size,
+                      partSha256Hex: partSha,
+                      shared: isShared,
+                      signal,
+                    });
+                    presignedCache.set(partNo, signed);
+                  }
                   let storageResp;
                   try {
                     storageResp = await storageClient.put(signed.uploadUrl, chunk, {
@@ -807,18 +968,19 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                     });
                   } catch (storageErr) {
                     inFlightProgress.delete(partNo);
+                    presignedCache.delete(partNo);
                     if (signal.aborted || pausedIdsRef.current.has(item.id)) {
                       return;
                     }
                     const sStatus = axios.isAxiosError(storageErr) ? storageErr.response?.status : undefined;
-                    // Refresh expired signing permission ONCE (never infinite loop).
                     if (sStatus === 403 && !refreshedExpiredUrl) {
                       refreshedExpiredUrl = true;
-                      emitProgress("reconnecting");
+                      emitProgress("reconnecting", true);
                       continue;
                     }
-                    // On network/CORS failure (no HTTP status), fall back cleanly to proxied mode only when allowed.
                     if (!sStatus) {
+                      recentErrors++;
+                      activeLaneTarget = Math.max(minLanes, activeLaneTarget - 1);
                       if (directOnlyTransfersRef.current) {
                         throw new Error(
                           "Direct upload to storage failed. Check storage connectivity or CORS configuration and retry.",
@@ -827,25 +989,33 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                       }
                       useProxied = true;
                       directUploadsEnabledRef.current = false;
-                      emitProgress("reconnecting");
+                      emitProgress("reconnecting", true);
                       continue;
                     }
                     throw storageErr;
                   }
                   const rawEtag = storageResp.headers?.["etag"] as string | undefined;
-                  const confirmed = await confirmMultipartPart({
-                    uploadId: session.uploadId,
+                  inFlightProgress.delete(partNo);
+                  presignedCache.delete(partNo);
+                  uploadedNotYetConfirmedBytes += chunk.size;
+                  pendingConfirms.push({
                     partNumber: partNo,
                     etag: rawEtag,
-                    partSha256Hex: partSha,
-                    shared: isShared,
-                    signal,
+                    partSha256: partSha,
+                    bytes: chunk.size,
                   });
-                  inFlightProgress.delete(partNo);
-                  confirmedBytes = confirmed.verifiedBytes;
-                  completedPartsCount = confirmed.completedParts;
                   uploaded = true;
+                  if (recentErrors === 0 && activeLaneTarget < maxLanes && activeWorkers >= activeLaneTarget && missingQueue.length - cursor > 2) {
+                    // Only step up gently on larger remaining queues without errors.
+                    if (partNo % 8 === 0) activeLaneTarget = Math.min(maxLanes, activeLaneTarget + 1);
+                  }
                   emitProgress("uploading");
+                  if (pendingConfirms.length >= CONFIRM_BATCH_SIZE) {
+                    // Fire pipelined batch confirm without blocking the next PUT lane.
+                    void flushConfirms(false).catch((err) => {
+                      fatalError = err;
+                    });
+                  }
                 } else {
                   const res = await uploadMultipartPart({
                     uploadId: session.uploadId,
@@ -864,7 +1034,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                   confirmedBytes = res.verifiedBytes;
                   completedPartsCount = res.completedParts;
                   uploaded = true;
-                  emitProgress("uploading");
+                  emitProgress("uploading", true);
                 }
               } catch (err) {
                 inFlightProgress.delete(partNo);
@@ -881,11 +1051,12 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                   continue;
                 }
                 if (apiErr.isRetryable && attempt <= MAX_AUTO_RETRIES) {
-                  // Respect server Retry-After on 429; avoid retry storms when wait > 60s.
+                  recentErrors++;
+                  activeLaneTarget = Math.max(minLanes, activeLaneTarget - 1);
                   if (apiErr.status === 429 && apiErr.retryAfterSeconds && apiErr.retryAfterSeconds > 60) {
                     throw apiErr;
                   }
-                  emitProgress("reconnecting");
+                  emitProgress("reconnecting", true);
                   const waitMs =
                     apiErr.status === 429 && apiErr.retryAfterSeconds
                       ? Math.max(1_000, apiErr.retryAfterSeconds * 1_000)
@@ -896,6 +1067,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                 fatalError = err;
                 return;
               } finally {
+                activeWorkers = Math.max(0, activeWorkers - 1);
                 releaseMultipartPartSlot();
               }
             }
@@ -903,8 +1075,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         };
 
         if (missingQueue.length > 0 && session.sessionState === "UPLOADING") {
-          const lanes = Math.min(MAX_PARALLEL_PARTS, missingQueue.length);
-          await Promise.all(Array.from({ length: lanes }, () => workerLoop()));
+          const spawnLanes = Math.min(maxLanes, missingQueue.length);
+          await Promise.all(Array.from({ length: spawnLanes }, (_, idx) => workerLoop(idx)));
+          if (!fatalError && !signal.aborted && !pausedIdsRef.current.has(item.id)) {
+            await flushConfirms(true);
+          }
         }
 
         if (pausedIdsRef.current.has(item.id)) {

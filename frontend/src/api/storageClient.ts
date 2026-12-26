@@ -11,5 +11,5 @@ import axios from "axios";
  */
 export const storageClient = axios.create({
   withCredentials: false,
-  timeout: 120_000,
+  timeout: 300_000,
 });

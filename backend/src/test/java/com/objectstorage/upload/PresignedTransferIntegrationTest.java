@@ -468,6 +468,104 @@ class PresignedTransferIntegrationTest {
         return postJson(u.client(), u.csrf(), "/api/v1/uploads/multipart/" + uploadId + "/parts/" + pn + "/confirm", body);
     }
 
+    @Test
+    void batchPresignAndConfirmPartsVerifyAuthoritativelyAndAccept32MiBPartSize() throws Exception {
+        UserSession u = registerAndLogin();
+        int totalSize = FIVE_MIB + 65_536;
+        byte[] payload = makePayload(totalSize, (byte) 'B');
+        byte[] p1 = Arrays.copyOfRange(payload, 0, FIVE_MIB);
+        byte[] p2 = Arrays.copyOfRange(payload, FIVE_MIB, totalSize);
+        String sha1 = sha256Hex(p1);
+        String sha2 = sha256Hex(p2);
+
+        // 1. Confirm 32 MiB partSizeBytes is now accepted by initiate.
+        String init32Json = """
+                {"filename":"large32.txt","expectedSizeBytes":%d,"expectedSha256":"%s","contentType":"text/plain","duplicatePolicy":"KEEP_BOTH","partSizeBytes":%d}
+                """.formatted(totalSize, sha256Hex(payload), 32 * 1024 * 1024);
+        HttpResponse<String> init32 = postJson(u.client(), u.csrf(), "/api/v1/uploads/multipart", init32Json);
+        assertEquals(400, init32.statusCode(), "Missing Idempotency-Key should fail before part check");
+        HttpResponse<String> init32Ok = u.client().send(HttpRequest.newBuilder(uri("/api/v1/uploads/multipart"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .header("X-XSRF-TOKEN", u.csrf())
+                .POST(HttpRequest.BodyPublishers.ofString(init32Json)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, init32Ok.statusCode(), init32Ok.body());
+        UUID upload32Id = UUID.fromString(objectMapper.readTree(init32Ok.body()).get("uploadId").asString());
+        assertEquals(204, delete(u, "/api/v1/uploads/multipart/" + upload32Id).statusCode());
+
+        // 2. Batch presign & confirm on a 2-part upload (single SeaweedFS ListParts + single DB tx).
+        UUID uploadId = initMultipart(u, "batch.txt", totalSize, sha256Hex(payload), FIVE_MIB);
+        String batchSignJson = """
+                {"parts":[
+                  {"partNumber":1,"expectedPartSizeBytes":%d,"partSha256":"%s"},
+                  {"partNumber":2,"expectedPartSizeBytes":%d,"partSha256":"%s"}
+                ]}
+                """.formatted(p1.length, sha1, p2.length, sha2);
+        HttpResponse<String> signResp = postJson(u.client(), u.csrf(),
+                "/api/v1/uploads/multipart/" + uploadId + "/parts/presign-batch", batchSignJson);
+        assertEquals(200, signResp.statusCode(), signResp.body());
+        assertTrue(signResp.headers().firstValue("cache-control").orElse("").contains("no-store"));
+        JsonNode signedParts = objectMapper.readTree(signResp.body()).get("parts");
+        assertEquals(2, signedParts.size());
+
+        // Reject empty batch.
+        assertEquals(400, postJson(u.client(), u.csrf(),
+                "/api/v1/uploads/multipart/" + uploadId + "/parts/presign-batch", "{\"parts\":[]}").statusCode());
+
+        // PUT both parts directly to SeaweedFS.
+        HttpClient storageHttp = HttpClient.newHttpClient();
+        String[] etags = new String[2];
+        for (int i = 0; i < 2; i++) {
+            JsonNode sp = signedParts.get(i);
+            byte[] chunk = sp.get("partNumber").asInt() == 1 ? p1 : p2;
+            HttpResponse<String> putRes = storageHttp.send(
+                    HttpRequest.newBuilder(URI.create(sp.get("uploadUrl").asString()))
+                            .header("x-amz-checksum-sha256", sp.get("requiredHeaders").get("x-amz-checksum-sha256").asString())
+                            .PUT(HttpRequest.BodyPublishers.ofByteArray(chunk))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, putRes.statusCode());
+            etags[sp.get("partNumber").asInt() - 1] = putRes.headers().firstValue("etag").orElseThrow();
+        }
+
+        // Wrong ETag in batch confirm rejected (409 PART_CONFLICT).
+        String badConfirm = """
+                {"parts":[
+                  {"partNumber":1,"etag":"\\"0000000000000000\\"","partSha256":"%s"},
+                  {"partNumber":2,"etag":%s,"partSha256":"%s"}
+                ]}
+                """.formatted(sha1, objectMapper.writeValueAsString(etags[1]), sha2);
+        assertEquals(409, postJson(u.client(), u.csrf(),
+                "/api/v1/uploads/multipart/" + uploadId + "/parts/confirm-batch", badConfirm).statusCode());
+
+        // Valid batch confirm reconciles both parts in one call.
+        String okConfirm = """
+                {"parts":[
+                  {"partNumber":1,"etag":%s,"partSha256":"%s"},
+                  {"partNumber":2,"etag":%s,"partSha256":"%s"}
+                ]}
+                """.formatted(objectMapper.writeValueAsString(etags[0]), sha1,
+                objectMapper.writeValueAsString(etags[1]), sha2);
+        HttpResponse<String> confResp = postJson(u.client(), u.csrf(),
+                "/api/v1/uploads/multipart/" + uploadId + "/parts/confirm-batch", okConfirm);
+        assertEquals(200, confResp.statusCode(), confResp.body());
+        JsonNode cj = objectMapper.readTree(confResp.body());
+        assertEquals(2, cj.get("confirmedCount").asInt());
+        assertEquals(2, cj.get("completedParts").asInt());
+        assertEquals(totalSize, cj.get("verifiedBytes").asLong());
+
+        // Repeat batch confirm is idempotent.
+        assertEquals(200, postJson(u.client(), u.csrf(),
+                "/api/v1/uploads/multipart/" + uploadId + "/parts/confirm-batch", okConfirm).statusCode());
+
+        // Complete & verify integrity end-to-end.
+        assertEquals(202, postEmpty(u, "/api/v1/uploads/multipart/" + uploadId + "/complete").statusCode());
+        verificationWorker.runVerificationBatch();
+        JsonNode done = objectMapper.readTree(get(u.client(), "/api/v1/uploads/multipart/" + uploadId).body());
+        assertEquals("COMPLETED", done.get("sessionState").asString(), done.toString());
+        assertEquals(totalSize, done.get("verifiedBytes").asLong());
+    }
+
     private HttpResponse<String> simpleUpload(UserSession u, String name, byte[] data) throws Exception {
         return u.client().send(HttpRequest.newBuilder(uri("/api/v1/files"))
                 .header("Content-Type", "application/octet-stream")

@@ -284,3 +284,56 @@ export async function confirmMultipartPart(params: {
   );
   return res.data;
 }
+
+export interface BatchPresignItemInput {
+  partNumber: number;
+  expectedPartSizeBytes: number;
+  partSha256: string;
+}
+
+export interface BatchPresignResponse {
+  uploadId: string;
+  parts: PresignedPartResponse[];
+}
+
+export interface BatchConfirmItemInput {
+  partNumber: number;
+  etag?: string;
+  partSha256: string;
+}
+
+export interface BatchConfirmResponse {
+  uploadId: string;
+  confirmedCount: number;
+  verifiedBytes: number;
+  completedParts: number;
+  totalParts: number;
+}
+
+export async function presignMultipartPartsBatch(params: {
+  uploadId: string;
+  parts: BatchPresignItemInput[];
+  shared?: boolean;
+  signal?: AbortSignal;
+}): Promise<BatchPresignResponse> {
+  const res = await apiClient.post<BatchPresignResponse>(
+    `${mpBase(params.shared)}/${params.uploadId}/parts/presign-batch`,
+    { parts: params.parts },
+    { signal: params.signal }
+  );
+  return res.data;
+}
+
+export async function confirmMultipartPartsBatch(params: {
+  uploadId: string;
+  parts: BatchConfirmItemInput[];
+  shared?: boolean;
+  signal?: AbortSignal;
+}): Promise<BatchConfirmResponse> {
+  const res = await apiClient.post<BatchConfirmResponse>(
+    `${mpBase(params.shared)}/${params.uploadId}/parts/confirm-batch`,
+    { parts: params.parts },
+    { signal: params.signal }
+  );
+  return res.data;
+}
