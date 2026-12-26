@@ -7,7 +7,7 @@
  * OBSTRIX ClamAV snapshots, and stops the session.
  *
  * Auth (never hardcoded or printed; prefers system-managed Vercel OIDC):
- *   VERCEL_OIDC_TOKEN              Preferred official Vercel OIDC token (e.g. from `vercel env pull`)
+ *   VERCEL_OIDC_TOKEN              Preferred official Vercel OIDC token (e.g. via `vercel env run`)
  *   OBSTRIX_SANDBOX_TOKEN          Fallback Vercel Access Token with Sandbox permissions
  * Optional env vars:
  *   OBSTRIX_SANDBOX_API_BASE_URL   API base URL (default: https://api.vercel.com)
@@ -39,7 +39,7 @@ function buildUrl(path, extraQuery = {}) {
   return u.toString();
 }
 
-async function api(method, path, body, extraQuery) {
+async function apiRaw(method, path, body, extraQuery) {
   const res = await fetch(buildUrl(path, extraQuery), {
     method,
     headers: {
@@ -51,9 +51,55 @@ async function api(method, path, body, extraQuery) {
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`${method} ${path} failed: HTTP ${res.status} (${text.slice(0, 200)})`);
+    throw new Error(`${method} ${path} failed: HTTP ${res.status} (${text.slice(0, 300)})`);
   }
+  return text;
+}
+
+async function apiJson(method, path, body, extraQuery) {
+  const text = await apiRaw(method, path, body, extraQuery);
   return text ? JSON.parse(text) : {};
+}
+
+function parseNdjsonEvents(text) {
+  const events = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    events.push(JSON.parse(trimmed));
+  }
+  return events;
+}
+
+async function runCommand(sessionId, script, { sudo = false } = {}) {
+  const ndjson = await apiRaw(
+    "POST",
+    `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/cmd`,
+    { command: "sh", args: ["-c", script], sudo, wait: true }
+  );
+  const events = parseNdjsonEvents(ndjson);
+  let cmdId = null;
+  let exitCode = null;
+  let durationMs = null;
+  for (const ev of events) {
+    const cmd = ev?.command || ev;
+    if (cmd?.id) cmdId = cmd.id;
+    if (typeof cmd?.exitCode === "number") exitCode = cmd.exitCode;
+    if (typeof cmd?.durationMs === "number") durationMs = cmd.durationMs;
+  }
+  let stdout = "";
+  let stderr = "";
+  if (cmdId) {
+    const logsText = await apiRaw(
+      "GET",
+      `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/cmd/${encodeURIComponent(cmdId)}/logs`
+    );
+    for (const ev of parseNdjsonEvents(logsText)) {
+      if (ev?.stream === "stderr") stderr += String(ev?.data || "");
+      else stdout += String(ev?.data || "");
+    }
+  }
+  return { cmdId, exitCode, durationMs, stdout, stderr };
 }
 
 const INSTALL_SCRIPT = `
@@ -61,20 +107,28 @@ set -eu
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y --no-install-recommends clamav curl ca-certificates
+  apt-get install -y --no-install-recommends clamav ca-certificates
+  if ! command -v curl >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends curl
+  fi
   rm -rf /var/lib/apt/lists/*
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q clamav clamav-update curl ca-certificates
+  dnf install -y -q clamav clamav-freshclam ca-certificates || dnf install -y -q clamav clamav-update ca-certificates
+  if ! command -v curl >/dev/null 2>&1; then
+    dnf install -y -q --allowerasing curl
+  fi
   dnf clean all
 else
   echo "Unsupported package manager" >&2
   exit 1
 fi
-freshclam --stdout || true
+freshclam --stdout
 clamscan --version
+du -sh /var/lib/clamav || true
 `.trim();
 
 async function main() {
+  const tStart = Date.now();
   console.log("Creating Vercel Sandbox build session (zero customer data)...");
   const createBody = {
     resources: { vcpus: Number.isFinite(VCPUS) && VCPUS >= 1 && VCPUS <= 4 ? VCPUS : 2 },
@@ -82,47 +136,49 @@ async function main() {
     persistent: false,
     networkPolicy: { mode: "allow-all" },
   };
-  const created = await api("POST", "/v2/sandboxes", createBody, PROJECT_ID ? { projectId: PROJECT_ID } : {});
+  const created = await apiJson("POST", "/v2/sandboxes", createBody, PROJECT_ID ? { projectId: PROJECT_ID } : {});
   const sessionId =
-    created?.sandbox?.id || created?.sandbox?.sessionId || created?.session?.id || created?.sessionId || created?.id;
+    created?.session?.id || created?.sandbox?.id || created?.sandbox?.sessionId || created?.sessionId || created?.id;
   if (!sessionId) {
     throw new Error("Sandbox create response did not include session ID.");
   }
+  console.log(
+    `Sandbox ready: region=${created?.sandbox?.region || "unknown"} vcpus=${created?.sandbox?.vcpus || VCPUS} memoryMiB=${created?.sandbox?.memory || "unknown"}`
+  );
 
   let snapshotted = false;
   try {
     console.log("Installing ClamAV and updating signatures via freshclam...");
-    const cmdRes = await api(
-      "POST",
-      `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/cmd`,
-      { cmd: "sh", args: ["-c", INSTALL_SCRIPT], sudo: true, wait: true },
-      { wait: "true" }
-    );
-    const exitCode = cmdRes?.command?.exitCode ?? cmdRes?.exitCode;
-    if (exitCode !== 0) {
-      const errOut = cmdRes?.command?.stderr || cmdRes?.stderr || "";
-      throw new Error(`ClamAV install exited with code ${exitCode}: ${String(errOut).slice(0, 400)}`);
+    const cmdRes = await runCommand(sessionId, INSTALL_SCRIPT, { sudo: true });
+    if (cmdRes.exitCode !== 0) {
+      throw new Error(
+        `ClamAV install exited with code ${cmdRes.exitCode}:\nSTDOUT: ${cmdRes.stdout.slice(-600)}\nSTDERR: ${cmdRes.stderr.slice(-600)}`
+      );
     }
-    const verOut = String(cmdRes?.command?.stdout || cmdRes?.stdout || "").trim().split("\n").pop();
-    console.log(`Verified scanner binary: ${verOut}`);
+    const outLines = cmdRes.stdout.trim().split(/\r?\n/).filter(Boolean);
+    const verLine = outLines.find((l) => /^ClamAV\s+\d/.test(l)) || outLines[outLines.length - 1];
+    console.log(`Install+freshclam finished in ${cmdRes.durationMs ?? "?"} ms`);
+    console.log(`Verified scanner binary: ${verLine}`);
+    const dbLine = outLines.find((l) => /\s\/var\/lib\/clamav\/?$/.test(l));
+    if (dbLine) console.log(`Signature DB size: ${dbLine}`);
 
-    const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-    const snapshotName = `${SNAPSHOT_PREFIX}-${stamp}`;
-    console.log(`Creating reusable snapshot "${snapshotName}" (automatically terminates build session)...`);
-    const snapRes = await api(
+    console.log("Creating reusable snapshot (automatically terminates build session)...");
+    const snapRes = await apiJson(
       "POST",
       `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/snapshot`,
-      { name: snapshotName }
+      {}
     );
     snapshotted = true;
     const snapshotId = snapRes?.snapshot?.id || snapRes?.snapshotId || snapRes?.id;
+    const sizeBytes = snapRes?.snapshot?.sizeBytes ?? null;
+    const expiresAt = snapRes?.snapshot?.expiresAt ?? null;
     if (!snapshotId) {
       throw new Error("Snapshot response did not include snapshot ID.");
     }
 
     if (PRUNE_OLD) {
       try {
-        const listRes = await api("GET", "/v2/sandboxes/snapshots", undefined, {
+        const listRes = await apiJson("GET", "/v2/sandboxes/snapshots", undefined, {
           ...(PROJECT_ID ? { projectId: PROJECT_ID } : {}),
           sortOrder: "desc",
           limit: "20",
@@ -134,7 +190,7 @@ async function main() {
           const sid = s?.id;
           const sname = String(s?.name || "");
           if (sid && sid !== snapshotId && sname.startsWith(prefix)) {
-            await api("DELETE", `/v2/sandboxes/snapshots/${encodeURIComponent(sid)}`);
+            await apiRaw("DELETE", `/v2/sandboxes/snapshots/${encodeURIComponent(sid)}`);
             pruned++;
           }
         }
@@ -146,11 +202,13 @@ async function main() {
 
     console.log("\nSUCCESS! Base snapshot created (zero customer data):");
     console.log(`OBSTRIX_SANDBOX_SNAPSHOT_ID=${snapshotId}`);
-    console.log(`OBSTRIX_SANDBOX_SNAPSHOT_NAME=${SNAPSHOT_PREFIX}`);
-    console.log("Set MALWARE_SCAN_PROVIDER=vercel-sandbox and test one real upload before setting MALWARE_SCAN_RESTRICTED_MODE=false.");
+    if (sizeBytes !== null) console.log(`SNAPSHOT_SIZE_BYTES=${sizeBytes}`);
+    if (expiresAt !== null) console.log(`SNAPSHOT_EXPIRES_AT=${expiresAt}`);
+    console.log(`SNAPSHOT_META=${JSON.stringify(snapRes?.snapshot || {})}`);
+    console.log(`TOTAL_ELAPSED_MS=${Date.now() - tStart}`);
   } finally {
     if (!snapshotted) {
-      await api("POST", `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/stop`, {}).catch(() => {});
+      await apiRaw("POST", `/v2/sandboxes/sessions/${encodeURIComponent(sessionId)}/stop`, {}).catch(() => {});
     }
   }
 }
