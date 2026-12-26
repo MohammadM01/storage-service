@@ -1,5 +1,5 @@
 export type PrivateResourceType = "FILE" | "FOLDER";
-export type PrivateSharePermission = "VIEWER" | "DOWNLOADER";
+export type PrivateSharePermission = "VIEWER" | "DOWNLOADER" | "EDITOR";
 
 export interface BreadcrumbSegment {
   folderId: string;
@@ -82,6 +82,9 @@ export interface SharedFolderEntry {
   hasDirectGrant: boolean;
   directShareId: string | null;
   updatedAt: string;
+  contributorEmail?: string | null;
+  lockVersion?: number;
+  isAuthorizedRoot?: boolean;
 }
 
 export interface SharedFolderContents {
@@ -99,6 +102,7 @@ export interface SharedFolderContents {
   size: number;
   totalItems: number;
   totalPages: number;
+  canRenameCurrentFolder?: boolean;
 }
 
 export interface SharedFileDetail {
@@ -115,6 +119,24 @@ export interface SharedFileDetail {
   inheritedPermission: PrivateSharePermission | null;
   parentFolderId: string | null;
   breadcrumbs: BreadcrumbSegment[];
+  updatedAt: string;
+  lockVersion?: number;
+  contributorEmail?: string | null;
+}
+
+export interface CollaborativeFolderResult {
+  folderId: string;
+  parentFolderId: string | null;
+  displayName: string;
+  lockVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollaborativeFileRenameResult {
+  fileId: string;
+  displayName: string;
+  lockVersion: number;
   updatedAt: string;
 }
 

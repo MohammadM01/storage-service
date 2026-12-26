@@ -23,6 +23,7 @@ interface UploadSessionRepository extends Repository<UploadSessionEntity, UUID> 
     @Query("""
             SELECT COUNT(u) FROM UploadSessionEntity u
             WHERE u.ownerUserId = :ownerUserId
+              AND u.collaborativeUpload = FALSE
               AND u.sessionState IN (
                   com.objectstorage.upload.UploadSessionState.INITIATING,
                   com.objectstorage.upload.UploadSessionState.UPLOADING,

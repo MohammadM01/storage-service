@@ -299,3 +299,9 @@ Logical files and their versions transition through explicit, persisted states:
 - **Roles:** `VIEWER` (metadata, browse shared folders, sandboxed preview; download strictly blocked `403`) and `DOWNLOADER` (+ authorized downloads). Platform `ADMIN` grants zero implicit access to private user files. Editor role deferred.
 - **Anti-enumeration & privacy:** Exact normalized email invites only (no directory/autocomplete); identical safe outcomes for unknown, ineligible, and duplicate addresses; private ancestor names and breadcrumbs strictly redacted outside the authorized shared root; browser-rendered previews cannot be guaranteed impossible to copy.
 - **Quota & lifecycle:** Metadata-only (zero storage duplication, zero recipient quota charge). Soft/permanent delete and account deletion revoke/clean grants; permanent account purge leaves zero orphan grants.
+
+## Phase 20.2 / 20.2.1 / 20.2.2 — Editor Collaboration Requirements (`V30`, live on Neon)
+- **Permission hierarchy:** `EDITOR > DOWNLOADER > VIEWER`. Editors may view, preview, download, upload files and nested folders into authorized shared folders, upload new versions (`If-Match`), and rename permitted files and **non-root** subfolders inside the shared boundary.
+- **Strict exclusions:** Editors cannot delete, permanently delete, restore, move, bulk-modify, rename the shared root folder (`403 CANNOT_RENAME_SHARED_ROOT`), transfer ownership, change quotas, manage collaborators, reshare, create/regenerate public links, view historical versions, or access private parents/siblings.
+- **Quota & privacy:** Collaborative writes charge the resource **owner's** quota atomically while leaving contributors' personal quotas unchanged. Owner `QUOTA_EXCEEDED` translates to `409 SHARED_STORAGE_FULL` without disclosing byte caps or usage.
+- **Deferred intentionally:** Real-time document content co-editing and per-grant storage budgets remain out of scope.

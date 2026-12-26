@@ -332,7 +332,9 @@ public class SearchService {
                         UNION ALL
                         SELECT c.folder_id, c.owner_user_id, st.owner_email, c.parent_folder_id,
                                c.display_name, c.normalized_name, c.created_at, c.updated_at,
-                               CASE WHEN st.eff_permission = 'DOWNLOADER' OR drs.permission = 'DOWNLOADER'
+                               CASE WHEN st.eff_permission = 'EDITOR' OR drs.permission = 'EDITOR'
+                                    THEN 'EDITOR'
+                                    WHEN st.eff_permission = 'DOWNLOADER' OR drs.permission = 'DOWNLOADER'
                                     THEN 'DOWNLOADER' ELSE 'VIEWER' END AS eff_permission,
                                st.path_ids || c.folder_id,
                                st.path_names || c.display_name,
@@ -350,7 +352,9 @@ public class SearchService {
                         SELECT DISTINCT ON (folder_id)
                                folder_id, owner_user_id, owner_email, display_name, normalized_name,
                                created_at, updated_at,
-                               CASE WHEN MAX(CASE WHEN eff_permission = 'DOWNLOADER' THEN 1 ELSE 0 END) OVER (PARTITION BY folder_id) = 1
+                               CASE WHEN MAX(CASE WHEN eff_permission = 'EDITOR' THEN 3 WHEN eff_permission = 'DOWNLOADER' THEN 2 ELSE 1 END) OVER (PARTITION BY folder_id) = 3
+                                    THEN 'EDITOR'
+                                    WHEN MAX(CASE WHEN eff_permission = 'EDITOR' THEN 3 WHEN eff_permission = 'DOWNLOADER' THEN 2 ELSE 1 END) OVER (PARTITION BY folder_id) = 2
                                     THEN 'DOWNLOADER' ELSE 'VIEWER' END AS eff_permission,
                                path_ids, path_names, depth
                         FROM shared_tree_raw
@@ -575,7 +579,9 @@ public class SearchService {
                            NULL::integer AS version_number,
                            0::bigint AS lock_version,
                            TRUE AS is_shared,
-                           CASE WHEN drs.permission = 'DOWNLOADER' OR sf.eff_permission = 'DOWNLOADER'
+                           CASE WHEN drs.permission = 'EDITOR' OR sf.eff_permission = 'EDITOR'
+                                THEN 'EDITOR'
+                                WHEN drs.permission = 'DOWNLOADER' OR sf.eff_permission = 'DOWNLOADER'
                                 THEN 'DOWNLOADER' ELSE 'VIEWER' END AS permission,
                            u.email AS owner_email
                     FROM files f

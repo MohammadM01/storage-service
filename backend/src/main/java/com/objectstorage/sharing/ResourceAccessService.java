@@ -40,28 +40,42 @@ public class ResourceAccessService {
 
     public enum SharePermission {
         VIEWER,
-        DOWNLOADER;
+        DOWNLOADER,
+        EDITOR;
 
         public boolean allowsDownload() {
-            return this == DOWNLOADER;
+            return this == DOWNLOADER || this == EDITOR;
+        }
+
+        public boolean allowsWrite() {
+            return this == EDITOR;
+        }
+
+        public int rank() {
+            return switch (this) {
+                case VIEWER -> 1;
+                case DOWNLOADER -> 2;
+                case EDITOR -> 3;
+            };
         }
 
         public static SharePermission strongest(SharePermission a, SharePermission b) {
-            if (a == DOWNLOADER || b == DOWNLOADER) return DOWNLOADER;
-            if (a == VIEWER || b == VIEWER) return VIEWER;
-            return null;
+            if (a == null) return b;
+            if (b == null) return a;
+            return a.rank() >= b.rank() ? a : b;
         }
 
         public static SharePermission parse(String raw) {
             if (raw == null || raw.isBlank()) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-permission",
-                        "Invalid Permission", "Permission must be VIEWER or DOWNLOADER.", "INVALID_PERMISSION");
+                        "Invalid Permission", "Permission must be VIEWER, DOWNLOADER, or EDITOR.", "INVALID_PERMISSION");
             }
             return switch (raw.trim().toUpperCase(java.util.Locale.ROOT)) {
                 case "VIEWER" -> VIEWER;
                 case "DOWNLOADER" -> DOWNLOADER;
+                case "EDITOR" -> EDITOR;
                 default -> throw new ApiException(HttpStatus.BAD_REQUEST, "invalid-permission",
-                        "Invalid Permission", "Permission must be VIEWER or DOWNLOADER.", "INVALID_PERMISSION");
+                        "Invalid Permission", "Permission must be VIEWER, DOWNLOADER, or EDITOR.", "INVALID_PERMISSION");
             };
         }
     }
@@ -71,6 +85,10 @@ public class ResourceAccessService {
         LIST_FOLDER,
         PREVIEW,
         DOWNLOAD,
+        UPLOAD_FILE,
+        CREATE_SUBFOLDER,
+        UPLOAD_NEW_VERSION,
+        RENAME,
         MANAGE_ACCESS
     }
 
@@ -100,7 +118,10 @@ public class ResourceAccessService {
             }
             return switch (action) {
                 case VIEW_METADATA, LIST_FOLDER, PREVIEW -> effectivePermission != null;
-                case DOWNLOAD -> effectivePermission == SharePermission.DOWNLOADER;
+                case DOWNLOAD -> effectivePermission == SharePermission.DOWNLOADER
+                        || effectivePermission == SharePermission.EDITOR;
+                case UPLOAD_FILE, CREATE_SUBFOLDER, UPLOAD_NEW_VERSION, RENAME ->
+                        effectivePermission == SharePermission.EDITOR;
                 case MANAGE_ACCESS -> false;
             };
         }
@@ -534,6 +555,230 @@ public class ResourceAccessService {
         return access;
     }
 
+    /**
+     * Prevents Editors from renaming the shared root folder itself (only its OWNER or an Editor
+     * with strictly inherited EDITOR permission on a subfolder may rename).
+     */
+    public EffectiveAccess requireFolderRenameAccess(UUID actorUserId, UUID folderId) {
+        EffectiveAccess access = requireFolderAccess(actorUserId, folderId, ResourceAction.RENAME);
+        if (access.source() != AccessSource.OWNER
+                && (access.inheritedPermission() != SharePermission.EDITOR
+                    || folderId.equals(access.authorizedRootFolderId()))) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    "cannot-rename-shared-root",
+                    "Cannot Rename Shared Root",
+                    "Only the owner can rename the top-level shared folder.",
+                    "CANNOT_RENAME_SHARED_ROOT");
+        }
+        return access;
+    }
+
+    /**
+     * Live authorization check used inside upload/scan finalization transactions before publishing
+     * a collaborative file or version. Acquires {@code FOR SHARE} row locks on users, the target
+     * file/folder chain, and matching {@code resource_shares} rows so concurrent revocation,
+     * downgrade, suspension, deletion, or folder move is strictly serialized by PostgreSQL.
+     *
+     * Never throws on missing/revoked/purged access — returns false so workers cleanly abort,
+     * schedule cleanup, and hold quota until physical removal completes.
+     */
+    public boolean canCollaborativeActorFinalize(UUID actorUserId,
+                                                 UUID ownerUserId,
+                                                 ResourceType resourceType,
+                                                 UUID destinationFolderId,
+                                                 UUID targetFileId,
+                                                 boolean isReplacement) {
+        if (actorUserId == null || ownerUserId == null) {
+            // Fail closed: purged/missing contributor NEVER falls back to owner authorization.
+            return false;
+        }
+        // Serialize against concurrent user suspension or deletion (FOR SHARE).
+        List<Map<String, Object>> userRows = jdbcTemplate.queryForList("""
+                SELECT user_id, account_status, approval_status, email_verified
+                FROM users
+                WHERE user_id IN (?, ?)
+                ORDER BY user_id ASC
+                FOR SHARE
+                """, ownerUserId, actorUserId);
+        int eligibleCount = 0;
+        for (Map<String, Object> u : userRows) {
+            if ("ACTIVE".equals(u.get("account_status"))
+                    && "APPROVED".equals(u.get("approval_status"))
+                    && Boolean.TRUE.equals(u.get("email_verified"))) {
+                eligibleCount++;
+            }
+        }
+        int expectedUsers = actorUserId.equals(ownerUserId) ? 1 : 2;
+        if (eligibleCount < expectedUsers) {
+            return false;
+        }
+        if (actorUserId.equals(ownerUserId)) {
+            return true;
+        }
+
+        int maxDepth = folderHierarchyService.getMaxDepth();
+        if (isReplacement) {
+            if (targetFileId == null) {
+                return false;
+            }
+            // Lock file row FOR SHARE against concurrent delete/move.
+            List<Map<String, Object>> fileRows = jdbcTemplate.queryForList("""
+                    SELECT file_id, owner_user_id, folder_id, file_state
+                    FROM files
+                    WHERE file_id = ? AND owner_user_id = ?
+                    FOR SHARE
+                    """, targetFileId, ownerUserId);
+            if (fileRows.isEmpty() || !"ACTIVE".equals(fileRows.get(0).get("file_state"))) {
+                return false;
+            }
+            UUID parentFolderId = (UUID) fileRows.get(0).get("folder_id");
+
+            // Check & lock direct EDITOR grant on the file FOR SHARE.
+            List<UUID> directFileGrants = jdbcTemplate.query("""
+                    SELECT share_id FROM resource_shares
+                    WHERE resource_type = 'FILE'
+                      AND file_id = ?
+                      AND owner_user_id = ?
+                      AND recipient_user_id = ?
+                      AND permission = 'EDITOR'
+                      AND revoked_at IS NULL
+                    FOR SHARE
+                    """, (rs, i) -> rs.getObject(1, UUID.class), targetFileId, ownerUserId, actorUserId);
+
+            if (parentFolderId == null) {
+                return !directFileGrants.isEmpty();
+            }
+            // Lock full ancestor chain FOR SHARE and verify unbroken ACTIVE chain to root.
+            if (!lockAndVerifyActiveFolderChain(ownerUserId, parentFolderId, maxDepth)) {
+                return false;
+            }
+            if (!directFileGrants.isEmpty()) {
+                return true;
+            }
+            return lockAndCheckAncestorEditorGrant(ownerUserId, actorUserId, parentFolderId, maxDepth);
+        }
+
+        if (destinationFolderId == null) {
+            return false;
+        }
+        if (!lockAndVerifyActiveFolderChain(ownerUserId, destinationFolderId, maxDepth)) {
+            return false;
+        }
+        return lockAndCheckAncestorEditorGrant(ownerUserId, actorUserId, destinationFolderId, maxDepth);
+    }
+
+    private boolean lockAndVerifyActiveFolderChain(UUID ownerUserId, UUID startFolderId, int maxDepth) {
+        List<Map<String, Object>> chain = jdbcTemplate.queryForList("""
+                WITH RECURSIVE anc AS (
+                    SELECT f.folder_id, f.parent_folder_id, f.folder_state, 0 AS depth, ARRAY[f.folder_id] AS visited
+                    FROM folders f
+                    WHERE f.folder_id = ? AND f.owner_user_id = ?
+                    UNION ALL
+                    SELECT p.folder_id, p.parent_folder_id, p.folder_state, a.depth + 1, a.visited || p.folder_id
+                    FROM folders p
+                    JOIN anc a ON p.folder_id = a.parent_folder_id
+                    WHERE p.owner_user_id = ?
+                      AND a.depth < ?
+                      AND NOT (p.folder_id = ANY(a.visited))
+                )
+                SELECT folder_id, parent_folder_id, folder_state, depth FROM anc ORDER BY depth ASC
+                """, startFolderId, ownerUserId, ownerUserId, maxDepth);
+        if (chain.isEmpty()) {
+            return false;
+        }
+        // Acquire FOR SHARE locks deterministically ordered by folder_id to prevent deadlocks.
+        List<UUID> folderIds = chain.stream()
+                .map(r -> (UUID) r.get("folder_id"))
+                .sorted()
+                .toList();
+        for (UUID fid : folderIds) {
+            List<String> states = jdbcTemplate.query(
+                    "SELECT folder_state FROM folders WHERE folder_id = ? AND owner_user_id = ? FOR SHARE",
+                    (rs, i) -> rs.getString(1), fid, ownerUserId);
+            if (states.isEmpty() || !"ACTIVE".equals(states.get(0))) {
+                return false;
+            }
+        }
+        // Re-check top node reaches NULL root and no node moved mid-lock.
+        Map<String, Object> top = chain.get(chain.size() - 1);
+        if (top.get("parent_folder_id") != null) {
+            return false;
+        }
+        // Verify parent pointers haven't shifted after acquiring FOR SHARE.
+        for (Map<String, Object> node : chain) {
+            UUID fid = (UUID) node.get("folder_id");
+            UUID expectedParent = (UUID) node.get("parent_folder_id");
+            List<UUID> actualParents = jdbcTemplate.query(
+                    "SELECT parent_folder_id FROM folders WHERE folder_id = ? AND owner_user_id = ?",
+                    (rs, i) -> rs.getObject(1, UUID.class), fid, ownerUserId);
+            if (actualParents.isEmpty() || !Objects.equals(expectedParent, actualParents.get(0))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean lockAndCheckAncestorEditorGrant(UUID ownerUserId, UUID actorUserId, UUID startFolderId, int maxDepth) {
+        List<UUID> grantIds = jdbcTemplate.query("""
+                WITH RECURSIVE anc AS (
+                    SELECT f.folder_id, f.parent_folder_id, f.folder_state, 0 AS depth, ARRAY[f.folder_id] AS visited
+                    FROM folders f
+                    WHERE f.folder_id = ? AND f.owner_user_id = ?
+                    UNION ALL
+                    SELECT p.folder_id, p.parent_folder_id, p.folder_state, a.depth + 1, a.visited || p.folder_id
+                    FROM folders p
+                    JOIN anc a ON p.folder_id = a.parent_folder_id
+                    WHERE p.owner_user_id = ?
+                      AND a.depth < ?
+                      AND NOT (p.folder_id = ANY(a.visited))
+                )
+                SELECT rs.share_id
+                FROM anc a
+                JOIN resource_shares rs
+                  ON rs.resource_type = 'FOLDER'
+                 AND rs.folder_id = a.folder_id
+                 AND rs.owner_user_id = ?
+                 AND rs.recipient_user_id = ?
+                 AND rs.permission = 'EDITOR'
+                 AND rs.revoked_at IS NULL
+                ORDER BY rs.share_id ASC
+                """, (rs, i) -> rs.getObject(1, UUID.class),
+                startFolderId, ownerUserId, ownerUserId, maxDepth, ownerUserId, actorUserId);
+        if (grantIds.isEmpty()) {
+            return false;
+        }
+        for (UUID sid : grantIds) {
+            List<String> perms = jdbcTemplate.query("""
+                    SELECT permission FROM resource_shares
+                    WHERE share_id = ? AND owner_user_id = ? AND recipient_user_id = ? AND revoked_at IS NULL
+                    FOR SHARE
+                    """, (rs, i) -> rs.getString(1), sid, ownerUserId, actorUserId);
+            if (!perms.isEmpty() && "EDITOR".equals(perms.get(0))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static ApiException sharedStorageFull() {
+        return new ApiException(
+                HttpStatus.CONFLICT,
+                "shared-storage-full",
+                "Shared Workspace Full",
+                "The shared workspace does not have enough available storage.",
+                "SHARED_STORAGE_FULL");
+    }
+
+    public static ApiException sharedAccessRevoked() {
+        return new ApiException(
+                HttpStatus.FORBIDDEN,
+                "shared-access-revoked",
+                "Access Revoked",
+                "Your editor access is no longer valid for this shared resource.",
+                "SHARED_ACCESS_REVOKED");
+    }
+
     private static boolean isOwnerEligibleRow(Map<String, Object> row) {
         return "ACTIVE".equals(row.get("owner_account_status"))
                 && "APPROVED".equals(row.get("owner_approval_status"))
@@ -567,10 +812,17 @@ public class ResourceAccessService {
     }
 
     public static ApiException accessForbidden(ResourceAction action) {
-        String detail = action == ResourceAction.DOWNLOAD
-                ? "Your access level is view-only. Downloading is not permitted."
-                : "You do not have permission to perform this action on this shared item.";
-        String code = action == ResourceAction.DOWNLOAD ? "SHARED_DOWNLOAD_FORBIDDEN" : "SHARED_ACTION_FORBIDDEN";
+        String detail = switch (action) {
+            case DOWNLOAD -> "Your access level is view-only. Downloading is not permitted.";
+            case UPLOAD_FILE, CREATE_SUBFOLDER, UPLOAD_NEW_VERSION, RENAME ->
+                    "Editor permission is required to modify this shared resource.";
+            default -> "You do not have permission to perform this action on this shared item.";
+        };
+        String code = switch (action) {
+            case DOWNLOAD -> "SHARED_DOWNLOAD_FORBIDDEN";
+            case UPLOAD_FILE, CREATE_SUBFOLDER, UPLOAD_NEW_VERSION, RENAME -> "SHARED_EDITOR_REQUIRED";
+            default -> "SHARED_ACTION_FORBIDDEN";
+        };
         return new ApiException(HttpStatus.FORBIDDEN, "shared-action-forbidden", "Permission Denied", detail, code);
     }
 }

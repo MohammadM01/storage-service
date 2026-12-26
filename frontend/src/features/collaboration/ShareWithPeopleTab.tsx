@@ -51,12 +51,17 @@ export function ShareWithPeopleTab({
   const [emailInput, setEmailInput] = useState("");
   const [chips, setChips] = useState<string[]>([]);
   const [permission, setPermission] = useState<PrivateSharePermission>("VIEWER");
+  const [editorConfirmed, setEditorConfirmed] = useState(false);
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [outcomes, setOutcomes] = useState<RecipientOutcome[] | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [busyShareId, setBusyShareId] = useState<string | null>(null);
   const [inheritedWarning, setInheritedWarning] = useState<string | null>(null);
+  const [pendingUpgrade, setPendingUpgrade] = useState<{
+    collab: Collaborator;
+    nextPerm: PrivateSharePermission;
+  } | null>(null);
 
   const collabQueryKey = [...PRIVATE_SHARES_KEY(userId), resourceType, resourceId] as const;
 
@@ -127,6 +132,11 @@ export function ShareWithPeopleTab({
       return;
     }
 
+    if (permission === "EDITOR" && !editorConfirmed) {
+      setFormError("Confirm that you understand Editors can add files and use your available storage.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await grantPrivateAccess({
@@ -139,6 +149,7 @@ export function ShareWithPeopleTab({
       setChips([]);
       setEmailInput("");
       setMessage("");
+      setEditorConfirmed(false);
       setOutcomes(res.results);
       toast.success("Sharing request processed");
       await queryClient.invalidateQueries({ queryKey: collabQueryKey });
@@ -149,19 +160,19 @@ export function ShareWithPeopleTab({
     }
   };
 
-  const handleChangePermission = async (collab: Collaborator, nextPerm: PrivateSharePermission) => {
-    if (collab.permission === nextPerm) return;
+  const executeChangePermission = async (collab: Collaborator, nextPerm: PrivateSharePermission) => {
     setBusyShareId(collab.shareId);
     setInheritedWarning(null);
     try {
       const updated = await updatePrivateSharePermission(collab.shareId, nextPerm);
       if (
         updated.source === "DIRECT_AND_INHERITED" &&
-        updated.inheritedPermission === "DOWNLOADER" &&
-        nextPerm === "VIEWER"
+        updated.inheritedPermission &&
+        ((updated.inheritedPermission === "EDITOR" && nextPerm !== "EDITOR") ||
+          (updated.inheritedPermission === "DOWNLOADER" && nextPerm === "VIEWER"))
       ) {
         setInheritedWarning(
-          `${collab.email} still has DOWNLOADER access inherited from a parent folder.`
+          `${collab.email} still has ${updated.inheritedPermission} access inherited from a parent folder.`
         );
       }
       toast.success(`Updated access for ${collab.email}`);
@@ -171,6 +182,15 @@ export function ShareWithPeopleTab({
     } finally {
       setBusyShareId(null);
     }
+  };
+
+  const handleChangePermission = async (collab: Collaborator, nextPerm: PrivateSharePermission) => {
+    if (collab.permission === nextPerm) return;
+    if (nextPerm === "EDITOR") {
+      setPendingUpgrade({ collab, nextPerm });
+      return;
+    }
+    await executeChangePermission(collab, nextPerm);
   };
 
   const handleRevoke = async (collab: Collaborator) => {
@@ -234,15 +254,20 @@ export function ShareWithPeopleTab({
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[160px_1fr]">
+        <div className="space-y-2">
           <select
             aria-label="Permission level"
             value={permission}
-            onChange={(e) => setPermission(e.target.value as PrivateSharePermission)}
-            className="h-9 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            onChange={(e) => {
+              const next = e.target.value as PrivateSharePermission;
+              setPermission(next);
+              if (next !== "EDITOR") setEditorConfirmed(false);
+            }}
+            className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           >
-            <option value="VIEWER">Viewer (view &amp; preview)</option>
-            <option value="DOWNLOADER">Downloader (+ download)</option>
+            <option value="VIEWER">Viewer — view &amp; preview only</option>
+            <option value="DOWNLOADER">Downloader — view, preview &amp; download</option>
+            <option value="EDITOR">Editor — upload, create folders, rename &amp; update versions</option>
           </select>
           <input
             type="text"
@@ -251,9 +276,25 @@ export function ShareWithPeopleTab({
             onChange={(e) => setMessage(e.target.value)}
             placeholder="Optional note (max 280 chars)"
             aria-label="Optional share message"
-            className="h-9 rounded-lg border border-input bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           />
         </div>
+
+        {permission === "EDITOR" && (
+          <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={editorConfirmed}
+              onChange={(e) => setEditorConfirmed(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-amber-500 accent-amber-600"
+            />
+            <span>
+              <strong>Editors can add files and use your available storage.</strong> They cannot
+              delete items, move items, reshare, manage collaborators, or rename the shared root
+              folder.
+            </span>
+          </label>
+        )}
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           {resourceType === "FOLDER"
@@ -380,10 +421,11 @@ export function ShareWithPeopleTab({
                           e.target.value as PrivateSharePermission
                         )
                       }
-                      className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      className="h-8 min-w-[126px] rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     >
                       <option value="VIEWER">Viewer</option>
                       <option value="DOWNLOADER">Downloader</option>
+                      <option value="EDITOR">Editor</option>
                     </select>
                     <Button
                       type="button"
@@ -408,6 +450,43 @@ export function ShareWithPeopleTab({
           )}
         </div>
       </div>
+
+      {pendingUpgrade && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm Editor permission"
+          className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" />
+            <p>
+              Grant <strong>Editor</strong> access to <strong>{pendingUpgrade.collab.email}</strong>?
+              Editors can add files and use your available storage.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingUpgrade(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                const target = pendingUpgrade;
+                setPendingUpgrade(null);
+                void executeChangePermission(target.collab, target.nextPerm);
+              }}
+            >
+              Confirm Editor access
+            </Button>
+          </div>
+        </div>
+      )}
 
       <div className="flex justify-end border-t border-border pt-3">
         <Button type="button" variant="outline" size="sm" onClick={onClose}>

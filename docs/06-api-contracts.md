@@ -613,3 +613,22 @@ The running Spring Boot backend implements **`53` mapped routes across `16` cont
 
 - **Search integration (`POST /api/v1/search`):** Optional `accessScope`: `MY_FILES` *(default, strictly owner-only)*, `SHARED_WITH_ME`, or `ALL_ACCESSIBLE`. Shared results redact private ancestor breadcrumbs outside the authorized shared root and never expose owner stars/recent activity.
 - **Role boundary:** `ADMIN` grants zero implicit access to private user files. Browser-rendered preview content cannot be guaranteed impossible to copy.
+
+### Collaborative Editor Write Operations (`SharedWithMeController`, Phase 20.2 — live on Neon `V30`)
+| Method | Route | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/shared-with-me/folders/{folderId}/subfolders` | Session *(CSRF, `EDITOR`)* | Create a subfolder owned by the folder owner; stamps contributor attribution (`created_by_user_id`, `last_modified_by_user_id`). |
+| `PATCH` | `/api/v1/shared-with-me/folders/{folderId}/rename` | Session *(CSRF, `EDITOR`, `If-Match`)* | Rename a **non-root** subfolder inside the shared boundary. Renaming the shared root folder is blocked (`403 CANNOT_RENAME_SHARED_ROOT`). |
+| `PATCH` | `/api/v1/shared-with-me/files/{fileId}/rename` | Session *(CSRF, `EDITOR`, `If-Match`)* | Rename an authorized file (same extension rules & optimistic lock `"vN"`). |
+| `POST` | `/api/v1/shared-with-me/folders/{folderId}/files` | Session *(CSRF, `EDITOR`)* | Simple streaming upload into shared folder (rejected when `DIRECT_ONLY_TRANSFERS=true`). Charges **owner** quota atomically; translates owner `QUOTA_EXCEEDED` to `409 SHARED_STORAGE_FULL` without exposing byte limits. |
+| `POST` | `/api/v1/shared-with-me/files/{fileId}/versions` | Session *(CSRF, `EDITOR`, `If-Match`)* | Upload a new version of an authorized shared file (`412` on concurrent conflict). Charges **owner** quota atomically. |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart` | Session *(CSRF, `EDITOR`, `Idempotency-Key`)* | Initiate collaborative multipart upload (`folderId` or `targetFileId`; never accepts client `ownerUserId`). Enforces per-actor concurrency cap (`3`). |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/parts/{partNumber}/presign` | Session *(CSRF, `EDITOR`)* | Issue short-lived direct SigV4 `UploadPart` URL. |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/parts/{partNumber}/confirm` | Session *(CSRF, `EDITOR`)* | Authoritatively confirm directly uploaded part via provider `ListParts`. |
+| `PUT` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/parts/{partNumber}` | Session *(CSRF, `EDITOR`)* | Proxied binary part upload (disabled when `DIRECT_ONLY_TRANSFERS=true`). |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/resume` | Session *(CSRF, `EDITOR`)* | Reconcile collaborative multipart session against storage inventory. |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/complete` | Session *(CSRF, `EDITOR`)* | Re-checks live `EDITOR` grant before completion; cancels & cleans up with `403 SHARED_ACCESS_REVOKED` if revoked. |
+| `POST` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}/verify` | Session *(CSRF, actor/owner)* | Trigger bounded single-upload SHA-256 verification and malware scan. |
+| `DELETE` | `/api/v1/shared-with-me/uploads/multipart/{uploadId}` | Session *(CSRF, actor/owner)* | Cancel collaborative multipart session and schedule cleanup before quota release. |
+
+- **Deferred scope:** Real-time document content editing (co-editing text/office bodies) and per-grant storage sub-quotas remain intentionally deferred; the resource owner's quota + platform cap remain authoritative and atomic.

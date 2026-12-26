@@ -381,12 +381,6 @@ public class FileLifecycleService {
                                  String reasonCode) {
         FileEntity file = fileRepository.findByFileIdAndOwnerUserId(fileId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file record not found"));
-        if (file.getFolderId() != null && !folderHierarchyService.isFolderChainActive(ownerUserId, file.getFolderId())) {
-            throw new ApiException(HttpStatus.CONFLICT, "destination-folder-unavailable",
-                    "Destination Folder Unavailable",
-                    "The destination folder was deleted while the upload was in progress.",
-                    "DESTINATION_FOLDER_UNAVAILABLE");
-        }
         FileVersionEntity version = versionRepository.findByVersionIdAndOwnerUserId(versionId, ownerUserId)
                 .orElseThrow(() -> new IllegalStateException("Pending file version record not found"));
 

@@ -53,7 +53,7 @@ import {
   type ResumableSessionSummary,
 } from "./multipartApi";
 import type { FolderUploadConfirmPlan } from "./FolderUploadPreviewDialog";
-import type { DuplicatePolicy, UploadGroup, UploadQueueItem } from "./types";
+import type { DuplicatePolicy, SharedUploadTarget, UploadGroup, UploadQueueItem } from "./types";
 import { validateUploadFile } from "./validation";
 
 const MAX_AUTO_RETRIES = 3;
@@ -152,6 +152,14 @@ interface UploadContextValue {
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
   enqueueFiles: (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => void;
+  enqueueSharedFiles: (files: File[], sharedTarget: SharedUploadTarget) => void;
+  enqueueSharedNewVersion: (
+    file: File,
+    targetFileId: string,
+    targetDisplayName: string,
+    ifMatch: string | undefined,
+    sharedTarget: SharedUploadTarget
+  ) => void;
   enqueueFolderUpload: (plan: FolderUploadConfirmPlan) => Promise<void>;
   enqueueNewVersion: (
     file: File,
@@ -167,7 +175,7 @@ interface UploadContextValue {
   retryGroupFailed: (groupId: string) => void;
   dismissGroup: (groupId: string) => void;
   resumeServerSession: (session: ResumableSessionSummary, file: File) => Promise<boolean>;
-  cancelServerSession: (uploadId: string) => Promise<void>;
+  cancelServerSession: (uploadId: string, shared?: boolean) => Promise<void>;
   cancelUpload: (id: string) => void;
   retryUpload: (id: string) => void;
   removeItem: (id: string) => void;
@@ -322,6 +330,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           queryClient.invalidateQueries({ queryKey: QUOTA_QUERY_KEY }),
           queryClient.invalidateQueries({ queryKey: ["navigation"] }),
           queryClient.invalidateQueries({ queryKey: ["search"] }),
+          queryClient.invalidateQueries({ queryKey: ["shared-with-me"] }),
         ];
         if (doVersions) {
           tasks.push(queryClient.invalidateQueries({ queryKey: VERSION_HISTORY_QUERY_KEY }));
@@ -431,9 +440,14 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         headers["X-Content-Type"] = item.file.type;
       }
 
-      const endpoint = item.targetFileId
-        ? `/api/v1/files/${item.targetFileId}/versions`
-        : "/api/v1/files";
+      const isShared = Boolean(item.sharedTarget);
+      const endpoint = isShared
+        ? item.targetFileId
+          ? `/api/v1/shared-with-me/files/${item.targetFileId}/versions`
+          : `/api/v1/shared-with-me/folders/${item.sharedTarget!.folderId}/files`
+        : item.targetFileId
+          ? `/api/v1/files/${item.targetFileId}/versions`
+          : "/api/v1/files";
 
       let lastTs = performance.now();
       let lastLoaded = 0;
@@ -625,6 +639,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         }
 
         // 2. Initiate or reconcile existing multipart session on backend.
+        const isShared = Boolean(item.sharedTarget);
         let session: MultipartSession;
         if (!sessionId) {
           session = await initiateMultipartUpload({
@@ -634,13 +649,14 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             contentType: item.file.type || undefined,
             duplicatePolicy: item.duplicatePolicy,
             targetFileId: item.targetFileId,
-            folderId: item.destinationFolderId ?? undefined,
+            folderId: isShared ? item.sharedTarget!.folderId : item.destinationFolderId ?? undefined,
             ifMatch: item.ifMatch,
             idempotencyKey: item.idempotencyKey,
             partSizeBytes: DEFAULT_MULTIPART_PART_SIZE_BYTES,
+            shared: isShared,
           });
           sessionId = session.uploadId;
-          if (userId) {
+          if (userId && !isShared) {
             saveLocalResumableRef(userId, {
               uploadId: session.uploadId,
               filename: session.filename,
@@ -653,7 +669,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           }
           void queryClient.invalidateQueries({ queryKey: RESUMABLE_UPLOADS_QUERY_KEY });
         } else {
-          session = await resumeMultipartSession(sessionId);
+          session = await resumeMultipartSession(sessionId, isShared);
         }
 
         if (session.sessionState === "COMPLETED") {
@@ -749,6 +765,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                     partNumber: partNo,
                     expectedPartSizeBytes: chunk.size,
                     partSha256Hex: partSha,
+                    shared: isShared,
                     signal,
                   });
                   let storageResp;
@@ -795,6 +812,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                     partNumber: partNo,
                     etag: rawEtag,
                     partSha256Hex: partSha,
+                    shared: isShared,
                     signal,
                   });
                   inFlightProgress.delete(partNo);
@@ -809,6 +827,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                     chunk,
                     partSha256Hex: partSha,
                     contentType: item.file.type || undefined,
+                    shared: isShared,
                     signal,
                     onProgress: (loaded) => {
                       inFlightProgress.set(partNo, loaded);
@@ -889,7 +908,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             speedBytesPerSec: null,
             etaSeconds: null,
           });
-          const comp = await completeMultipartSession(session.uploadId);
+          const comp = await completeMultipartSession(session.uploadId, isShared);
           finalSession = comp.session;
         }
 
@@ -909,8 +928,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           // In scale-to-zero direct-only cloud mode, actively drive bounded durable verification via POST.
           finalSession =
             directOnlyTransfersRef.current && finalSession.sessionState !== "PENDING_SCAN"
-              ? await verifyMultipartSession(session.uploadId)
-              : await getMultipartSession(session.uploadId);
+              ? await verifyMultipartSession(session.uploadId, isShared)
+              : await getMultipartSession(session.uploadId, isShared);
         }
 
         if (finalSession.sessionState === "COMPLETED") {
@@ -1091,6 +1110,74 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       if (rejected > 0 && rejected < newItems.length) {
         toast.warning(`${rejected} file(s) skipped due to type or size restrictions.`);
       }
+    },
+    []
+  );
+
+  const enqueueSharedFiles = useCallback(
+    (files: File[], sharedTarget: SharedUploadTarget) => {
+      if (files.length === 0 || !sharedTarget.folderId) return;
+      const newItems: UploadQueueItem[] = [];
+      for (const file of files) {
+        const validationError = validateUploadFile(file);
+        const mode =
+          directOnlyTransfersRef.current || file.size > MAX_SIMPLE_UPLOAD_BYTES ? "MULTIPART" : "SIMPLE";
+        newItems.push({
+          id: generateIdempotencyKey(),
+          file,
+          mode,
+          duplicatePolicy: "KEEP_BOTH",
+          destinationFolderId: sharedTarget.folderId,
+          sharedTarget,
+          idempotencyKey: generateIdempotencyKey(),
+          status: validationError ? "failed" : "queued",
+          progress: 0,
+          uploadedBytes: 0,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          errorMessage: validationError ?? undefined,
+          errorCode: validationError ? "CLIENT_VALIDATION" : undefined,
+          retryable: !validationError,
+        });
+      }
+      setItems((prev) => [...newItems, ...prev]);
+      setDrawerOpen(true);
+    },
+    []
+  );
+
+  const enqueueSharedNewVersion = useCallback(
+    (
+      file: File,
+      targetFileId: string,
+      targetDisplayName: string,
+      ifMatch: string | undefined,
+      sharedTarget: SharedUploadTarget
+    ) => {
+      const validationError = validateUploadFile(file);
+      const mode =
+        directOnlyTransfersRef.current || file.size > MAX_SIMPLE_UPLOAD_BYTES ? "MULTIPART" : "SIMPLE";
+      const item: UploadQueueItem = {
+        id: generateIdempotencyKey(),
+        file,
+        mode,
+        duplicatePolicy: "NEW_VERSION",
+        sharedTarget: { ...sharedTarget, targetFileId },
+        targetFileId,
+        targetDisplayName,
+        ifMatch,
+        idempotencyKey: generateIdempotencyKey(),
+        status: validationError ? "failed" : "queued",
+        progress: 0,
+        uploadedBytes: 0,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        errorMessage: validationError ?? undefined,
+        errorCode: validationError ? "CLIENT_VALIDATION" : undefined,
+        retryable: !validationError,
+      };
+      setItems((prev) => [item, ...prev]);
+      setDrawerOpen(true);
     },
     []
   );
@@ -1359,7 +1446,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         etaSeconds: null,
       });
       if (target.serverUploadId) {
-        void pauseMultipartSession(target.serverUploadId).catch(() => {
+        void pauseMultipartSession(target.serverUploadId, Boolean(target.sharedTarget)).catch(() => {
           // Observable pause hook is best-effort; backend remains UPLOADING.
         });
       }
@@ -1434,6 +1521,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           file,
           mode: "MULTIPART",
           duplicatePolicy: session.duplicatePolicy,
+          sharedTarget: session.shared ? { folderName: "Shared folder" } : undefined,
           targetFileId: session.targetFileId ?? undefined,
           idempotencyKey: generateIdempotencyKey(),
           serverUploadId: session.uploadId,
@@ -1457,9 +1545,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   );
 
   const cancelServerSession = useCallback(
-    async (uploadId: string) => {
+    async (uploadId: string, shared?: boolean) => {
       try {
-        await cancelMultipartSession(uploadId);
+        await cancelMultipartSession(uploadId, shared);
         if (userId) removeLocalResumableRef(userId, uploadId);
         setItems((prev) =>
           prev.map((it) =>
@@ -1486,7 +1574,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         controller.abort();
       }
       if (target?.mode === "MULTIPART" && target.serverUploadId && target.status !== "completed") {
-        void cancelServerSession(target.serverUploadId);
+        void cancelServerSession(target.serverUploadId, Boolean(target.sharedTarget));
         return;
       }
       if (target && (target.status === "queued" || target.status === "paused")) {
@@ -1543,6 +1631,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         drawerOpen,
         setDrawerOpen,
         enqueueFiles,
+        enqueueSharedFiles,
+        enqueueSharedNewVersion,
         enqueueFolderUpload,
         enqueueNewVersion,
         pauseUpload,

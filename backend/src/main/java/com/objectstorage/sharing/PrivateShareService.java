@@ -149,7 +149,10 @@ public class PrivateShareService {
             String permission, // effective permission
             boolean hasDirectGrant,
             UUID directShareId,
-            Instant updatedAt
+            Instant updatedAt,
+            String contributorEmail,
+            long lockVersion,
+            boolean isAuthorizedRoot
     ) {
     }
 
@@ -167,7 +170,8 @@ public class PrivateShareService {
             int page,
             int size,
             long totalItems,
-            int totalPages
+            int totalPages,
+            boolean canRenameCurrentFolder
     ) {
     }
 
@@ -185,7 +189,9 @@ public class PrivateShareService {
             String inheritedPermission,
             UUID parentFolderId,
             List<BreadcrumbDto> breadcrumbs,
-            Instant updatedAt
+            Instant updatedAt,
+            long lockVersion,
+            String contributorEmail
     ) {
     }
 
@@ -717,8 +723,11 @@ public class PrivateShareService {
                            rs.share_id AS direct_share_id,
                            rs.permission AS direct_permission,
                            f.updated_at AS updated_at,
+                           COALESCE(cu.email, CASE WHEN f.created_by_user_id IS NULL THEN NULL ELSE 'Deleted user' END) AS contributor_email,
+                           f.lock_version AS lock_version,
                            0 AS type_rank
                     FROM folders f
+                    LEFT JOIN users cu ON cu.user_id = f.created_by_user_id
                     LEFT JOIN resource_shares rs
                       ON rs.resource_type = 'FOLDER'
                      AND rs.folder_id = f.folder_id
@@ -737,11 +746,15 @@ public class PrivateShareService {
                            rs.share_id AS direct_share_id,
                            rs.permission AS direct_permission,
                            fi.updated_at AS updated_at,
+                           COALESCE(vu.email, cu.email, CASE WHEN fv.uploaded_by_user_id IS NULL AND fi.created_by_user_id IS NULL THEN NULL ELSE 'Deleted user' END) AS contributor_email,
+                           fi.lock_version AS lock_version,
                            1 AS type_rank
                     FROM files fi
                     JOIN file_versions fv
                       ON fv.file_id = fi.file_id AND fv.owner_user_id = fi.owner_user_id
                      AND fv.version_state = 'ACTIVE' AND %s
+                    LEFT JOIN users vu ON vu.user_id = fv.uploaded_by_user_id
+                    LEFT JOIN users cu ON cu.user_id = fi.created_by_user_id
                     LEFT JOIN resource_shares rs
                       ON rs.resource_type = 'FILE'
                      AND rs.file_id = fi.file_id
@@ -791,8 +804,15 @@ public class PrivateShareService {
                     effective.name(),
                     directShareId != null,
                     directShareId,
-                    rs.getTimestamp("updated_at").toInstant());
+                    rs.getTimestamp("updated_at").toInstant(),
+                    rs.getString("contributor_email"),
+                    rs.getLong("lock_version"),
+                    false);
         }, params.toArray());
+
+        boolean canRenameCurrentFolder = folderAccess.source() == ResourceAccessService.AccessSource.OWNER
+                || (folderAccess.inheritedPermission() == SharePermission.EDITOR
+                    && !folderId.equals(folderAccess.authorizedRootFolderId()));
 
         long totalItems = totalHolder[0];
         int totalPages = totalItems == 0L ? 0 : (int) ((totalItems + safeSize - 1L) / safeSize);
@@ -810,7 +830,8 @@ public class PrivateShareService {
                 safePage,
                 safeSize,
                 totalItems,
-                totalPages);
+                totalPages,
+                canRenameCurrentFolder);
     }
 
     @Transactional(readOnly = true)
@@ -821,6 +842,15 @@ public class PrivateShareService {
         UUID safeParentFolderId = acc.authorizedRootFolderId() != null || acc.source() == ResourceAccessService.AccessSource.OWNER
                 ? ref.parentFolderId()
                 : null;
+        List<String> contribRows = jdbcTemplate.query("""
+                SELECT COALESCE(vu.email, cu.email)
+                FROM files f
+                LEFT JOIN file_versions fv ON fv.file_id = f.file_id AND fv.version_state = 'ACTIVE'
+                LEFT JOIN users vu ON vu.user_id = fv.uploaded_by_user_id
+                LEFT JOIN users cu ON cu.user_id = f.created_by_user_id
+                WHERE f.file_id = ? AND f.owner_user_id = ?
+                """, (rs, i) -> rs.getString(1), ref.fileId(), ref.ownerUserId());
+        String contributorEmail = contribRows.isEmpty() ? null : contribRows.get(0);
         return new SharedFileDetailDto(
                 ref.fileId(),
                 ref.displayName(),
@@ -835,7 +865,9 @@ public class PrivateShareService {
                 acc.inheritedPermission() != null ? acc.inheritedPermission().name() : null,
                 safeParentFolderId,
                 acc.safeBreadcrumbs(),
-                ref.updatedAt());
+                ref.updatedAt(),
+                ref.lockVersion(),
+                contributorEmail);
     }
 
     /**

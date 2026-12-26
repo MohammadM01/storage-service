@@ -74,6 +74,18 @@ public class SimpleUploadService {
     private final ObjectProvider<ObjectStoragePort> storagePortProvider;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private ObjectProvider<CollaborativeFinalizationGuard> collaborativeGuardProvider;
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setCollaborativeGuardProvider(ObjectProvider<CollaborativeFinalizationGuard> provider) {
+        this.collaborativeGuardProvider = provider;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setJdbcTemplate(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
 
     SimpleUploadService(UploadSessionRepository uploadSessionRepository,
                         FileLifecycleService fileLifecycleService,
@@ -107,8 +119,26 @@ public class SimpleUploadService {
             String rawExpectedSha256,
             String declaredContentType,
             InputStream bodyStream,
-            UUID destinationFolderId
+            UUID destinationFolderId,
+            UUID actorUserId,
+            boolean collaborativeUpload
     ) {
+        public UploadCommand(
+                UUID ownerUserId,
+                String rawFilenameHeader,
+                String rawExpectedFileSize,
+                long contentLengthHeader,
+                String rawDuplicatePolicy,
+                String rawIdempotencyKey,
+                String rawExpectedSha256,
+                String declaredContentType,
+                InputStream bodyStream,
+                UUID destinationFolderId) {
+            this(ownerUserId, rawFilenameHeader, rawExpectedFileSize, contentLengthHeader,
+                    rawDuplicatePolicy, rawIdempotencyKey, rawExpectedSha256, declaredContentType,
+                    bodyStream, destinationFolderId, null, false);
+        }
+
         public UploadCommand(
                 UUID ownerUserId,
                 String rawFilenameHeader,
@@ -121,7 +151,7 @@ public class SimpleUploadService {
                 InputStream bodyStream) {
             this(ownerUserId, rawFilenameHeader, rawExpectedFileSize, contentLengthHeader,
                     rawDuplicatePolicy, rawIdempotencyKey, rawExpectedSha256, declaredContentType,
-                    bodyStream, null);
+                    bodyStream, null, null, false);
         }
     }
 
@@ -141,7 +171,10 @@ public class SimpleUploadService {
             long fencingToken,
             boolean isReplacement,
             UUID expectedActiveVersionId,
-            long expectedLockVersion
+            long expectedLockVersion,
+            UUID actorUserId,
+            boolean collaborativeUpload,
+            UUID destinationFolderId
     ) {
     }
 
@@ -207,7 +240,9 @@ public class SimpleUploadService {
                     ifMatchHeader,
                     idempotencyKey,
                     fingerprint,
-                    cmd.destinationFolderId()));
+                    cmd.destinationFolderId(),
+                    cmd.actorUserId(),
+                    cmd.collaborativeUpload()));
         } catch (DataIntegrityViolationException ex) {
             if (isConstraint(ex, PG_UNIQUE_VIOLATION, UQ_IDEMPOTENCY)) {
                 throw new ApiException(
@@ -379,12 +414,22 @@ public class SimpleUploadService {
                                            String ifMatchHeader,
                                            String idempotencyKey,
                                            String fingerprint,
-                                           UUID destinationFolderId) {
+                                           UUID destinationFolderId,
+                                           UUID actorUserId,
+                                           boolean collaborativeUpload) {
         if (!authService.isUserActive(ownerUserId)) {
             throw accountDisabled();
         }
+        if (collaborativeUpload && (actorUserId == null || !authService.isUserActive(actorUserId))) {
+            throw accountDisabled();
+        }
 
-        var existingOpt = uploadSessionRepository.findByOwnerUserIdAndIdempotencyKey(ownerUserId, idempotencyKey);
+        // Scope collaborative idempotency keys by actor so two editors never collide on the same key.
+        String effectiveIdemKey = collaborativeUpload && actorUserId != null
+                ? "collab:" + actorUserId + ":" + idempotencyKey
+                : idempotencyKey;
+
+        var existingOpt = uploadSessionRepository.findByOwnerUserIdAndIdempotencyKey(ownerUserId, effectiveIdemKey);
         if (existingOpt.isPresent()) {
             UploadSessionEntity existing = existingOpt.get();
             if (!existing.getRequestFingerprint().equals(fingerprint)) {
@@ -400,7 +445,7 @@ public class SimpleUploadService {
                         ownerUserId, existing.getTargetFileId(), existing.getTargetVersionId());
                 return new PreparedUpload(true, replay, existing.getUploadId(),
                         existing.getTargetFileId(), existing.getTargetVersionId(), null,
-                        existing.getFencingToken(), false, null, 0L);
+                        existing.getFencingToken(), false, null, 0L, actorUserId, collaborativeUpload, destinationFolderId);
             }
             if (isInProgress(existing.getSessionState())) {
                 throw new ApiException(
@@ -418,7 +463,21 @@ public class SimpleUploadService {
                     "IDEMPOTENCY_KEY_EXHAUSTED");
         }
 
-        if (uploadSessionRepository.countActiveByOwnerUserId(ownerUserId) >= MAX_CONCURRENT_ACTIVE_UPLOADS) {
+        if (collaborativeUpload && actorUserId != null && jdbcTemplate != null) {
+            Long actorActive = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM upload_sessions
+                    WHERE actor_user_id = ? AND collaborative_upload = TRUE
+                      AND session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
+                    """, Long.class, actorUserId);
+            if (actorActive != null && actorActive >= MAX_CONCURRENT_ACTIVE_UPLOADS) {
+                throw new ApiException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "concurrent-upload-limit",
+                        "Too Many Active Uploads",
+                        "Maximum concurrent active uploads reached. Please wait for an upload to finish.",
+                        "CONCURRENT_UPLOAD_LIMIT");
+            }
+        } else if (uploadSessionRepository.countActiveByOwnerUserId(ownerUserId) >= MAX_CONCURRENT_ACTIVE_UPLOADS) {
             throw new ApiException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "concurrent-upload-limit",
@@ -448,17 +507,23 @@ public class SimpleUploadService {
                     expectedSha256Hex,
                     DuplicatePolicy.NEW_VERSION,
                     sanitizedFilename,
-                    idempotencyKey,
+                    effectiveIdemKey,
                     fingerprint,
                     now,
                     now.plus(LEASE_DURATION),
                     now.plus(SESSION_EXPIRY));
+            if (collaborativeUpload && actorUserId != null) {
+                session.markCollaborative(actorUserId, destinationFolderId);
+            } else if (destinationFolderId != null) {
+                session.setDestinationFolderId(destinationFolderId);
+            }
             session = uploadSessionRepository.saveAndFlush(session);
-            quotaService.reserveForUpload(ownerUserId, session.getUploadId(), expectedSize);
+            reserveQuotaWithPrivacy(ownerUserId, session.getUploadId(), expectedSize, collaborativeUpload);
             return new PreparedUpload(
                     false, null, session.getUploadId(), handle.fileId(), handle.versionId(),
                     handle.objectKey(), session.getFencingToken(), true,
-                    handle.expectedActiveVersionId(), handle.expectedLockVersion());
+                    handle.expectedActiveVersionId(), handle.expectedLockVersion(),
+                    actorUserId, collaborativeUpload, destinationFolderId);
         }
 
         // Creating a brand-new logical file (KEEP_BOTH, CANCEL, or NEW_VERSION when no active match exists).
@@ -478,18 +543,40 @@ public class SimpleUploadService {
                 expectedSha256Hex,
                 effectiveCreatePolicy,
                 sanitizedFilename,
-                idempotencyKey,
+                effectiveIdemKey,
                 fingerprint,
                 now,
                 now.plus(LEASE_DURATION),
                 now.plus(SESSION_EXPIRY));
+        if (collaborativeUpload && actorUserId != null) {
+            session.markCollaborative(actorUserId, destinationFolderId);
+        } else if (destinationFolderId != null) {
+            session.setDestinationFolderId(destinationFolderId);
+        }
         // Flush parent upload_sessions row BEFORE quota_reservations child FK insert.
         session = uploadSessionRepository.saveAndFlush(session);
-        quotaService.reserveForUpload(ownerUserId, session.getUploadId(), expectedSize);
+        reserveQuotaWithPrivacy(ownerUserId, session.getUploadId(), expectedSize, collaborativeUpload);
 
         return new PreparedUpload(
                 false, null, session.getUploadId(), pending.fileId(), pending.versionId(),
-                pending.objectKey(), session.getFencingToken(), false, null, 0L);
+                pending.objectKey(), session.getFencingToken(), false, null, 0L,
+                actorUserId, collaborativeUpload, destinationFolderId);
+    }
+
+    private void reserveQuotaWithPrivacy(UUID ownerUserId, UUID uploadId, long expectedSize, boolean collaborative) {
+        try {
+            quotaService.reserveForUpload(ownerUserId, uploadId, expectedSize);
+        } catch (ApiException ex) {
+            if (collaborative && "QUOTA_EXCEEDED".equals(ex.getErrorCode())) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "shared-storage-full",
+                        "Shared Workspace Full",
+                        "The shared workspace does not have enough available storage.",
+                        "SHARED_STORAGE_FULL");
+            }
+            throw ex;
+        }
     }
 
     private FileUploadResponse finalizeUploadTx(UUID ownerUserId,
@@ -512,6 +599,27 @@ public class SimpleUploadService {
                     "Upload State Conflict",
                     "Upload ownership expired before finalization completed.",
                     "UPLOAD_STATE_CONFLICT");
+        }
+
+        if (prepared.collaborativeUpload()) {
+            CollaborativeFinalizationGuard guard = collaborativeGuardProvider != null
+                    ? collaborativeGuardProvider.getIfAvailable()
+                    : null;
+            boolean allowed = guard != null && guard.isAuthorizedToFinalize(
+                    prepared.actorUserId(), ownerUserId, prepared.destinationFolderId(),
+                    prepared.fileId(), prepared.isReplacement());
+            if (!allowed) {
+                if (guard != null) {
+                    guard.onFinalizationRejected(prepared.actorUserId(), ownerUserId,
+                            prepared.uploadId(), "SIMPLE_FINALIZE");
+                }
+                throw new ApiException(
+                        HttpStatus.FORBIDDEN,
+                        "shared-access-revoked",
+                        "Shared Access Revoked",
+                        "Your editor access to this shared resource is no longer active.",
+                        "SHARED_ACCESS_REVOKED");
+            }
         }
 
         if (scanProperties.enabled()) {
@@ -558,6 +666,7 @@ public class SimpleUploadService {
             }
             session.complete(prepared.fencingToken(), nowMicros());
             uploadSessionRepository.saveAndFlush(session);
+            stampContributorAttribution(ownerUserId, prepared, true);
             var m = activation.metadata();
             activityService.recordUploadSucceeded(
                     ownerUserId, m.fileId(), m.versionId(), prepared.uploadId(),
@@ -578,10 +687,29 @@ public class SimpleUploadService {
         quotaService.convertUploadReservationToActive(ownerUserId, prepared.uploadId());
         session.complete(prepared.fencingToken(), nowMicros());
         uploadSessionRepository.saveAndFlush(session);
+        stampContributorAttribution(ownerUserId, prepared, false);
         activityService.recordUploadSucceeded(
                 ownerUserId, response.fileId(), response.versionId(), prepared.uploadId(),
                 response.displayName(), bytesTransferred, durationMs);
         return response;
+    }
+
+    private void stampContributorAttribution(UUID ownerUserId, PreparedUpload prepared, boolean isReplacement) {
+        if (!prepared.collaborativeUpload() || prepared.actorUserId() == null || jdbcTemplate == null) {
+            return;
+        }
+        if (isReplacement) {
+            jdbcTemplate.update(
+                    "UPDATE files SET last_modified_by_user_id = ? WHERE file_id = ? AND owner_user_id = ?",
+                    prepared.actorUserId(), prepared.fileId(), ownerUserId);
+        } else {
+            jdbcTemplate.update(
+                    "UPDATE files SET created_by_user_id = COALESCE(created_by_user_id, ?), last_modified_by_user_id = ? WHERE file_id = ? AND owner_user_id = ?",
+                    prepared.actorUserId(), prepared.actorUserId(), prepared.fileId(), ownerUserId);
+        }
+        jdbcTemplate.update(
+                "UPDATE file_versions SET uploaded_by_user_id = COALESCE(uploaded_by_user_id, ?) WHERE version_id = ? AND owner_user_id = ?",
+                prepared.actorUserId(), prepared.versionId(), ownerUserId);
     }
 
     private void compensateFailure(UUID ownerUserId,

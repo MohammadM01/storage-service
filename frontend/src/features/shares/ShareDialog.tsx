@@ -253,7 +253,7 @@ export function ShareDialog({ target, open, onOpenChange }: ShareDialogProps) {
               {target ? (
                 activeTab === "people" || isFolder ? (
                   <>
-                    Grant private Viewer or Downloader access to registered OBSTRIX users
+                    Grant private Viewer, Downloader, or Editor access to registered OBSTRIX users
                     {!isFolder && " or switch to a public link"}.
                   </>
                 ) : (

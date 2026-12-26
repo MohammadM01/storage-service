@@ -821,6 +821,14 @@ public class AccountDeletionService {
             jdbcTemplate.update("DELETE FROM bulk_operations WHERE owner_user_id = ?", uid);
             // Remove all private collaboration grants owned by or shared with this purged user.
             jdbcTemplate.update("DELETE FROM resource_shares WHERE owner_user_id = ? OR recipient_user_id = ?", uid, uid);
+            // Nullify contributor attribution on other owners' resources (never delete another owner's files!).
+            jdbcTemplate.update("UPDATE files SET created_by_user_id = NULL WHERE created_by_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE files SET last_modified_by_user_id = NULL WHERE last_modified_by_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE file_versions SET uploaded_by_user_id = NULL WHERE uploaded_by_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE folders SET created_by_user_id = NULL WHERE created_by_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE folders SET last_modified_by_user_id = NULL WHERE last_modified_by_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE upload_sessions SET actor_user_id = NULL WHERE actor_user_id = ? AND owner_user_id <> ?", uid, uid);
+            jdbcTemplate.update("UPDATE activity_events SET actor_user_id = NULL WHERE actor_user_id = ? AND owner_user_id <> ?", uid, uid);
             jdbcTemplate.update("UPDATE upload_sessions SET destination_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE files SET folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);
             jdbcTemplate.update("UPDATE folders SET parent_folder_id = NULL, deleted_by_folder_id = NULL WHERE owner_user_id = ?", uid);

@@ -299,9 +299,9 @@ npm run typecheck; npm run lint; npm run build
 - **Unfinished areas:** CI/CD pipelines, off-host backup automation, and public cloud deployment remain unimplemented.
 - **S3 compatibility scope:** Verified locally against SeaweedFS `4.58` and AWS SDK for Java v2 `2.61.4`; other S3 providers should be integration-tested before switching.
 
-## Current Collaboration Note (Phase 20.1)
+## Current Collaboration Note (Phase 20.1 & Phase 20.2 / 20.2.1)
 
-Private user-to-user sharing (`VIEWER` and `DOWNLOADER` roles), folder permission inheritance with private-ancestor redaction, `/shared-with-me`, two-tab `ShareDialog` (`Share with people` + `Share via link`), and scoped global search (`MY_FILES`, `SHARED_WITH_ME`, `ALL_ACCESSIBLE`) are implemented and live on Neon `obstrix` with Flyway `V29__add_private_resource_sharing.sql`.
+- **Live on Neon `obstrix` (`V30`):** Private user-to-user sharing (`VIEWER`, `DOWNLOADER`, and `EDITOR` roles with `EDITOR > DOWNLOADER > VIEWER`), folder permission inheritance with private-ancestor redaction, `/shared-with-me`, two-tab `ShareDialog` (`Share with people` + `Share via link`), scoped global search (`MY_FILES`, `SHARED_WITH_ME`, `ALL_ACCESSIBLE`), collaborative uploads integrated into `UploadQueuePanel` (direct presigned B2 multipart, resumable isolation, recursive `Upload folder` via `ensure-batch`, new-version uploads, cancellation, and retry), subfolder creation, non-root subfolder & file rename, contributor attribution (`ON DELETE SET NULL`), owner-based quota charging (`409 SHARED_STORAGE_FULL`), and `FOR SHARE`-serialized finalization checks. `V30__add_editor_collaboration.sql` is applied and verified on Neon `obstrix` (PostgreSQL 18.7) and live cloud-hybrid `:8081`.
 
 ---
 

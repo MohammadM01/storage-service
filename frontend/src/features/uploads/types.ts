@@ -15,6 +15,13 @@ export type UploadItemStatus =
   | "canceled"
   | "skipped";
 
+export interface SharedUploadTarget {
+  folderId?: string;
+  targetFileId?: string;
+  folderName?: string;
+  ownerEmail?: string;
+}
+
 export interface UploadQueueItem {
   id: string;
   file: File;
@@ -23,6 +30,7 @@ export interface UploadQueueItem {
   mode: "SIMPLE" | "MULTIPART";
   duplicatePolicy: DuplicatePolicy;
   destinationFolderId?: string | null;
+  sharedTarget?: SharedUploadTarget;
   targetFileId?: string;
   targetDisplayName?: string;
   ifMatch?: string;

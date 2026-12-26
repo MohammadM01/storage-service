@@ -76,6 +76,12 @@ public class MultipartUploadService {
     private final MultipartUploadProperties properties;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private ObjectProvider<CollaborativeFinalizationGuard> collaborativeGuardProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setCollaborativeGuardProvider(ObjectProvider<CollaborativeFinalizationGuard> provider) {
+        this.collaborativeGuardProvider = provider;
+    }
 
     MultipartUploadService(JdbcTemplate jdbcTemplate,
                            AuthService authService,
@@ -112,8 +118,27 @@ public class MultipartUploadService {
             String ifMatchHeader,
             String idempotencyKey,
             Integer requestedPartSizeBytes,
-            UUID destinationFolderId
+            UUID destinationFolderId,
+            UUID actorUserId,
+            boolean collaborativeUpload
     ) {
+        public InitiateCommand(
+                UUID ownerUserId,
+                String rawFilename,
+                long expectedSizeBytes,
+                String expectedSha256Hex,
+                String declaredContentType,
+                String duplicatePolicyRaw,
+                UUID targetFileId,
+                String ifMatchHeader,
+                String idempotencyKey,
+                Integer requestedPartSizeBytes,
+                UUID destinationFolderId) {
+            this(ownerUserId, rawFilename, expectedSizeBytes, expectedSha256Hex,
+                    declaredContentType, duplicatePolicyRaw, targetFileId, ifMatchHeader,
+                    idempotencyKey, requestedPartSizeBytes, destinationFolderId, null, false);
+        }
+
         public InitiateCommand(
                 UUID ownerUserId,
                 String rawFilename,
@@ -127,7 +152,7 @@ public class MultipartUploadService {
                 Integer requestedPartSizeBytes) {
             this(ownerUserId, rawFilename, expectedSizeBytes, expectedSha256Hex,
                     declaredContentType, duplicatePolicyRaw, targetFileId, ifMatchHeader,
-                    idempotencyKey, requestedPartSizeBytes, null);
+                    idempotencyKey, requestedPartSizeBytes, null, null, false);
         }
     }
 
@@ -267,11 +292,18 @@ public class MultipartUploadService {
             if (!authService.isUserActive(cmd.ownerUserId())) {
                 throw accountDisabled();
             }
+            if (cmd.collaborativeUpload() && (cmd.actorUserId() == null || !authService.isUserActive(cmd.actorUserId()))) {
+                throw accountDisabled();
+            }
 
             // Lock user quota row FIRST so concurrent session creations serialize on the 3-upload cap!
             lockUserQuotaRow(cmd.ownerUserId());
 
-            // Check idempotency key (owner-scoped).
+            String effectiveIdemKey = cmd.collaborativeUpload() && cmd.actorUserId() != null
+                    ? "collab:" + cmd.actorUserId() + ":" + idempotencyKey
+                    : idempotencyKey;
+
+            // Check idempotency key (owner/actor-scoped).
             List<Object[]> existing = jdbcTemplate.query("""
                     SELECT upload_id, request_fingerprint, session_state
                     FROM upload_sessions
@@ -282,7 +314,7 @@ public class MultipartUploadService {
                             rs.getString(2),
                             rs.getString(3)
                     },
-                    cmd.ownerUserId(), idempotencyKey);
+                    cmd.ownerUserId(), effectiveIdemKey);
 
             if (!existing.isEmpty()) {
                 UUID existingId = (UUID) existing.get(0)[0];
@@ -305,8 +337,10 @@ public class MultipartUploadService {
                         "IDEMPOTENCY_KEY_EXHAUSTED");
             }
 
-            // Shared 3-active-upload cap across SIMPLE + MULTIPART uploads.
-            long activeCount = countActiveSessions(cmd.ownerUserId());
+            // Shared 3-active-upload cap (per actor for collaborative uploads, per owner otherwise).
+            long activeCount = cmd.collaborativeUpload() && cmd.actorUserId() != null
+                    ? countActiveCollaborativeSessions(cmd.actorUserId())
+                    : countActiveSessions(cmd.ownerUserId());
             if (activeCount >= MultipartUploadProperties.MAX_CONCURRENT_UPLOADS) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "concurrent-upload-limit",
                         "Concurrent Upload Limit Reached",
@@ -324,7 +358,7 @@ public class MultipartUploadService {
 
             if (policy == DuplicatePolicy.NEW_VERSION) {
                 UUID targetId = cmd.targetFileId();
-                if (targetId == null) {
+                if (targetId == null && !cmd.collaborativeUpload()) {
                     targetId = fileLifecycleService.findActiveFileIdByNameIgnoreCase(cmd.ownerUserId(), sanitizedFilename)
                             .orElse(null);
                 }
@@ -368,7 +402,8 @@ public class MultipartUploadService {
 
             jdbcTemplate.update("""
                     INSERT INTO upload_sessions (
-                        upload_id, owner_user_id, target_file_id, target_version_id,
+                        upload_id, owner_user_id, destination_folder_id, actor_user_id, collaborative_upload,
+                        target_file_id, target_version_id,
                         provider_upload_id, object_key, upload_mode, expected_size_bytes,
                         part_size_bytes, total_parts, expected_sha256_hex, declared_content_type,
                         expected_active_version_id, expected_lock_version, duplicate_policy,
@@ -376,18 +411,32 @@ public class MultipartUploadService {
                         fencing_token, lease_expires_at, last_activity_at, expires_at,
                         network_bytes_transferred, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, NULL, ?, 'MULTIPART', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'MULTIPART', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                             'INITIATING', 1, ?, ?, ?, 0, ?, ?)
                     """,
-                    uploadId, cmd.ownerUserId(), fileId, versionId,
+                    uploadId, cmd.ownerUserId(), cmd.destinationFolderId(),
+                    cmd.collaborativeUpload() ? cmd.actorUserId() : null, cmd.collaborativeUpload(),
+                    fileId, versionId,
                     objectKey, cmd.expectedSizeBytes(), partSize, totalParts,
                     expectedSha, normalizedContentType, expectedActiveVerId, expectedLockVer,
-                    policy.name(), displayName, idempotencyKey, fingerprint,
+                    policy.name(), displayName, effectiveIdemKey, fingerprint,
                     Timestamp.from(leaseUntil), Timestamp.from(now), Timestamp.from(expiresAt),
                     Timestamp.from(now), Timestamp.from(now));
 
             // Atomic quota reservation for FULL expectedSizeBytes (never per chunk!).
-            quotaService.reserveForUpload(cmd.ownerUserId(), uploadId, cmd.expectedSizeBytes());
+            try {
+                quotaService.reserveForUpload(cmd.ownerUserId(), uploadId, cmd.expectedSizeBytes());
+            } catch (ApiException ex) {
+                if (cmd.collaborativeUpload() && "QUOTA_EXCEEDED".equals(ex.getErrorCode())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "shared-storage-full",
+                            "Shared Workspace Full",
+                            "The shared workspace does not have enough available storage.",
+                            "SHARED_STORAGE_FULL");
+                }
+                throw ex;
+            }
             activityService.recordMultipartEvent(
                     cmd.ownerUserId(), fileId, versionId, uploadId, displayName,
                     ActivityEventType.MULTIPART_UPLOAD_INITIATED, cmd.expectedSizeBytes(), null, null);
@@ -474,6 +523,7 @@ public class MultipartUploadService {
                 FROM upload_sessions us
                 LEFT JOIN upload_parts up ON up.upload_id = us.upload_id
                 WHERE us.owner_user_id = ?
+                  AND us.collaborative_upload = FALSE
                   AND us.upload_mode = 'MULTIPART'
                   AND us.session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
                   AND us.expires_at > ?
@@ -498,6 +548,54 @@ public class MultipartUploadService {
                         rs.getString("last_error_code")),
                 ownerUserId, Timestamp.from(now));
         return rows;
+    }
+
+    public List<ResumableSessionItemDto> listCollaborativeResumableSessions(UUID actorUserId) {
+        Objects.requireNonNull(actorUserId, "actorUserId must not be null");
+        Instant now = nowMicros();
+        return jdbcTemplate.query("""
+                SELECT
+                    us.upload_id,
+                    us.session_state,
+                    us.declared_filename,
+                    us.expected_size_bytes,
+                    us.part_size_bytes,
+                    us.total_parts,
+                    us.expected_sha256_hex,
+                    us.duplicate_policy,
+                    us.target_file_id,
+                    us.last_activity_at,
+                    us.expires_at,
+                    us.last_error_code,
+                    COALESCE(SUM(up.size_bytes) FILTER (WHERE up.verification_state = 'VERIFIED'), 0) AS verified_bytes,
+                    COUNT(up.part_number) FILTER (WHERE up.verification_state = 'VERIFIED') AS completed_parts
+                FROM upload_sessions us
+                LEFT JOIN upload_parts up ON up.upload_id = us.upload_id
+                WHERE us.actor_user_id = ?
+                  AND us.collaborative_upload = TRUE
+                  AND us.upload_mode = 'MULTIPART'
+                  AND us.session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
+                  AND us.expires_at > ?
+                GROUP BY us.upload_id
+                ORDER BY us.last_activity_at DESC, us.upload_id ASC
+                LIMIT 20
+                """,
+                (rs, rowNum) -> new ResumableSessionItemDto(
+                        rs.getObject("upload_id", UUID.class),
+                        rs.getString("session_state"),
+                        rs.getString("declared_filename"),
+                        rs.getLong("expected_size_bytes"),
+                        rs.getInt("part_size_bytes"),
+                        rs.getInt("total_parts"),
+                        rs.getLong("verified_bytes"),
+                        rs.getInt("completed_parts"),
+                        rs.getString("expected_sha256_hex"),
+                        rs.getString("duplicate_policy"),
+                        rs.getObject("target_file_id", UUID.class),
+                        rs.getTimestamp("last_activity_at").toInstant(),
+                        rs.getTimestamp("expires_at").toInstant(),
+                        rs.getString("last_error_code")),
+                actorUserId, Timestamp.from(now));
     }
 
     public MultipartSessionDto getSession(UUID ownerUserId, UUID uploadId) {
@@ -984,7 +1082,9 @@ public class MultipartUploadService {
             }
             List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
                     SELECT object_key, provider_upload_id, expected_size_bytes, part_size_bytes,
-                           total_parts, fencing_token, session_state, expires_at
+                           total_parts, fencing_token, session_state, expires_at,
+                           actor_user_id, collaborative_upload, destination_folder_id,
+                           target_file_id, expected_active_version_id
                     FROM upload_sessions
                     WHERE upload_id = ? AND owner_user_id = ? AND upload_mode = 'MULTIPART'
                     FOR NO KEY UPDATE
@@ -1003,6 +1103,28 @@ public class MultipartUploadService {
             if (!"UPLOADING".equals(state)) {
                 throw new ApiException(HttpStatus.CONFLICT, "upload-state-conflict", "Cannot Complete Upload",
                         "Upload session is in state " + state + ".", "UPLOAD_STATE_CONFLICT");
+            }
+            if (Boolean.TRUE.equals(r.get("collaborative_upload"))) {
+                CollaborativeFinalizationGuard guard = collaborativeGuardProvider != null
+                        ? collaborativeGuardProvider.getIfAvailable()
+                        : null;
+                boolean allowed = guard != null && guard.isAuthorizedToFinalize(
+                        (UUID) r.get("actor_user_id"),
+                        ownerUserId,
+                        (UUID) r.get("destination_folder_id"),
+                        (UUID) r.get("target_file_id"),
+                        r.get("expected_active_version_id") != null);
+                if (!allowed) {
+                    if (guard != null) {
+                        guard.onFinalizationRejected((UUID) r.get("actor_user_id"), ownerUserId, uploadId, "MULTIPART_COMPLETE");
+                    }
+                    throw new ApiException(
+                            HttpStatus.FORBIDDEN,
+                            "shared-access-revoked",
+                            "Shared Access Revoked",
+                            "Your editor access to this shared resource is no longer active.",
+                            "SHARED_ACCESS_REVOKED");
+                }
             }
             Instant expiresAt = ((Timestamp) r.get("expires_at")).toInstant();
             if (!nowMicros().isBefore(expiresAt)) {
@@ -1337,8 +1459,19 @@ public class MultipartUploadService {
         Long count = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM upload_sessions
                 WHERE owner_user_id = ?
-                  AND session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION')
+                  AND collaborative_upload = FALSE
+                  AND session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
                 """, Long.class, ownerUserId);
+        return count != null ? count : 0L;
+    }
+
+    private long countActiveCollaborativeSessions(UUID actorUserId) {
+        Long count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM upload_sessions
+                WHERE actor_user_id = ?
+                  AND collaborative_upload = TRUE
+                  AND session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
+                """, Long.class, actorUserId);
         return count != null ? count : 0L;
     }
 

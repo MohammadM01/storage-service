@@ -48,6 +48,7 @@ export interface ResumableSessionSummary {
   lastActivityAt: string;
   expiresAt: string;
   errorCode: string | null;
+  shared?: boolean;
 }
 
 export interface PartUploadResponse {
@@ -102,6 +103,10 @@ export function removeLocalResumableRef(userId: string, uploadId: string): void 
   }
 }
 
+function mpBase(shared?: boolean): string {
+  return shared ? "/api/v1/shared-with-me/uploads/multipart" : "/api/v1/uploads/multipart";
+}
+
 export async function initiateMultipartUpload(params: {
   filename: string;
   expectedSizeBytes: number;
@@ -113,13 +118,14 @@ export async function initiateMultipartUpload(params: {
   ifMatch?: string;
   idempotencyKey: string;
   partSizeBytes?: number;
+  shared?: boolean;
 }): Promise<MultipartSession> {
   const headers: Record<string, string> = {
     "Idempotency-Key": params.idempotencyKey,
   };
   if (params.ifMatch) headers["If-Match"] = params.ifMatch;
   const res = await apiClient.post<MultipartSession>(
-    "/api/v1/uploads/multipart",
+    mpBase(params.shared),
     {
       filename: params.filename,
       expectedSizeBytes: params.expectedSizeBytes,
@@ -136,12 +142,22 @@ export async function initiateMultipartUpload(params: {
 }
 
 export async function listResumableSessions(): Promise<ResumableSessionSummary[]> {
-  const res = await apiClient.get<ResumableSessionSummary[]>("/api/v1/uploads/multipart");
-  return res.data;
+  const [personal, shared] = await Promise.all([
+    apiClient.get<ResumableSessionSummary[]>("/api/v1/uploads/multipart").then((r) =>
+      r.data.map((s) => ({ ...s, shared: false }))
+    ),
+    apiClient
+      .get<ResumableSessionSummary[]>("/api/v1/shared-with-me/uploads/multipart")
+      .then((r) => r.data.map((s) => ({ ...s, shared: true })))
+      .catch(() => [] as ResumableSessionSummary[]),
+  ]);
+  return [...personal, ...shared].sort((a, b) =>
+    b.lastActivityAt.localeCompare(a.lastActivityAt)
+  );
 }
 
-export async function getMultipartSession(uploadId: string): Promise<MultipartSession> {
-  const res = await apiClient.get<MultipartSession>(`/api/v1/uploads/multipart/${uploadId}`);
+export async function getMultipartSession(uploadId: string, shared?: boolean): Promise<MultipartSession> {
+  const res = await apiClient.get<MultipartSession>(`${mpBase(shared)}/${uploadId}`);
   return res.data;
 }
 
@@ -151,6 +167,7 @@ export async function uploadMultipartPart(params: {
   chunk: Blob;
   partSha256Hex: string;
   contentType?: string;
+  shared?: boolean;
   signal?: AbortSignal;
   onProgress?: (loaded: number, total: number) => void;
 }): Promise<PartUploadResponse> {
@@ -162,7 +179,7 @@ export async function uploadMultipartPart(params: {
   if (params.contentType) headers["X-Content-Type"] = params.contentType;
 
   const res = await apiClient.put<PartUploadResponse>(
-    `/api/v1/uploads/multipart/${params.uploadId}/parts/${params.partNumber}`,
+    `${mpBase(params.shared)}/${params.uploadId}/parts/${params.partNumber}`,
     params.chunk,
     {
       headers,
@@ -176,27 +193,30 @@ export async function uploadMultipartPart(params: {
   return res.data;
 }
 
-export async function pauseMultipartSession(uploadId: string): Promise<void> {
-  await apiClient.post(`/api/v1/uploads/multipart/${uploadId}/pause`);
+export async function pauseMultipartSession(uploadId: string, shared?: boolean): Promise<void> {
+  await apiClient.post(`${mpBase(shared)}/${uploadId}/pause`);
 }
 
-export async function resumeMultipartSession(uploadId: string): Promise<MultipartSession> {
-  const res = await apiClient.post<MultipartSession>(`/api/v1/uploads/multipart/${uploadId}/resume`);
+export async function resumeMultipartSession(uploadId: string, shared?: boolean): Promise<MultipartSession> {
+  const res = await apiClient.post<MultipartSession>(`${mpBase(shared)}/${uploadId}/resume`);
   return res.data;
 }
 
-export async function completeMultipartSession(uploadId: string): Promise<{ status: number; session: MultipartSession }> {
-  const res = await apiClient.post<MultipartSession>(`/api/v1/uploads/multipart/${uploadId}/complete`);
+export async function completeMultipartSession(
+  uploadId: string,
+  shared?: boolean
+): Promise<{ status: number; session: MultipartSession }> {
+  const res = await apiClient.post<MultipartSession>(`${mpBase(shared)}/${uploadId}/complete`);
   return { status: res.status, session: res.data };
 }
 
-export async function verifyMultipartSession(uploadId: string): Promise<MultipartSession> {
-  const res = await apiClient.post<MultipartSession>(`/api/v1/uploads/multipart/${uploadId}/verify`);
+export async function verifyMultipartSession(uploadId: string, shared?: boolean): Promise<MultipartSession> {
+  const res = await apiClient.post<MultipartSession>(`${mpBase(shared)}/${uploadId}/verify`);
   return res.data;
 }
 
-export async function cancelMultipartSession(uploadId: string): Promise<void> {
-  await apiClient.delete(`/api/v1/uploads/multipart/${uploadId}`);
+export async function cancelMultipartSession(uploadId: string, shared?: boolean): Promise<void> {
+  await apiClient.delete(`${mpBase(shared)}/${uploadId}`);
 }
 
 export interface TransferConfig {
@@ -228,11 +248,12 @@ export async function presignMultipartPart(params: {
   partNumber: number;
   expectedPartSizeBytes: number;
   partSha256Hex: string;
+  shared?: boolean;
   signal?: AbortSignal;
 }): Promise<PresignedPartResponse> {
   // Signed URL returned strictly in memory to the caller — never cached or persisted.
   const res = await apiClient.post<PresignedPartResponse>(
-    `/api/v1/uploads/multipart/${params.uploadId}/parts/${params.partNumber}/presign`,
+    `${mpBase(params.shared)}/${params.uploadId}/parts/${params.partNumber}/presign`,
     {
       expectedPartSizeBytes: params.expectedPartSizeBytes,
       partSha256: params.partSha256Hex,
@@ -247,10 +268,11 @@ export async function confirmMultipartPart(params: {
   partNumber: number;
   etag?: string;
   partSha256Hex: string;
+  shared?: boolean;
   signal?: AbortSignal;
 }): Promise<PartUploadResponse> {
   const res = await apiClient.post<PartUploadResponse>(
-    `/api/v1/uploads/multipart/${params.uploadId}/parts/${params.partNumber}/confirm`,
+    `${mpBase(params.shared)}/${params.uploadId}/parts/${params.partNumber}/confirm`,
     {
       etag: params.etag,
       partSha256: params.partSha256Hex,

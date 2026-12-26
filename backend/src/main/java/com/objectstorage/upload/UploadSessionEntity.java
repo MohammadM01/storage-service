@@ -37,6 +37,12 @@ class UploadSessionEntity implements Persistable<UUID> {
     @Column(name = "owner_user_id", nullable = false, updatable = false)
     private UUID ownerUserId;
 
+    @Column(name = "actor_user_id")
+    private UUID actorUserId;
+
+    @Column(name = "collaborative_upload", nullable = false)
+    private boolean collaborativeUpload;
+
     @Column(name = "destination_folder_id")
     private UUID destinationFolderId;
 
@@ -321,8 +327,30 @@ class UploadSessionEntity implements Persistable<UUID> {
         return uploadId;
     }
 
+    void markCollaborative(UUID actorUserId, UUID destinationFolderId) {
+        this.actorUserId = Objects.requireNonNull(actorUserId, "actorUserId must not be null");
+        this.collaborativeUpload = true;
+        this.destinationFolderId = destinationFolderId;
+    }
+
+    void setDestinationFolderId(UUID destinationFolderId) {
+        this.destinationFolderId = destinationFolderId;
+    }
+
     UUID getOwnerUserId() {
         return ownerUserId;
+    }
+
+    UUID getActorUserId() {
+        return actorUserId;
+    }
+
+    boolean isCollaborativeUpload() {
+        return collaborativeUpload;
+    }
+
+    UUID getDestinationFolderId() {
+        return destinationFolderId;
     }
 
     UUID getExpectedActiveVersionId() {

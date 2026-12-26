@@ -197,7 +197,10 @@ export function UploadQueuePanel() {
     if (!cancelConfirmId) return;
     setCancelingRemote(true);
     try {
-      await cancelServerSession(cancelConfirmId);
+      const matchedItem = items.find((it) => it.serverUploadId === cancelConfirmId);
+      const matchedRemote = resumableSessions.find((s) => s.uploadId === cancelConfirmId);
+      const isShared = Boolean(matchedItem?.sharedTarget || matchedRemote?.shared);
+      await cancelServerSession(cancelConfirmId, isShared);
       setCancelConfirmId(null);
     } finally {
       setCancelingRemote(false);
@@ -588,10 +591,15 @@ export function UploadQueuePanel() {
                   <li key={item.id} className="px-4 py-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <p className="truncate text-xs font-medium text-foreground">
                             {item.resultDisplayName ?? item.targetDisplayName ?? item.file.name}
                           </p>
+                          {item.sharedTarget && (
+                            <Badge variant="outline" className="text-[10px] py-0 shrink-0 border-primary/40 text-primary">
+                              Shared{item.sharedTarget.folderName ? ` · ${item.sharedTarget.folderName}` : ""}
+                            </Badge>
+                          )}
                           <Badge variant={badge.variant} className="text-[10px] py-0 shrink-0">
                             {badge.label}
                           </Badge>
@@ -751,7 +759,14 @@ export function UploadQueuePanel() {
                   <li key={s.uploadId} className="px-4 py-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-medium text-foreground">{s.filename}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-xs font-medium text-foreground">{s.filename}</p>
+                          {s.shared && (
+                            <Badge variant="outline" className="text-[10px] py-0 shrink-0 border-primary/40 text-primary">
+                              Shared
+                            </Badge>
+                          )}
+                        </div>
                         <p className="mt-0.5 text-[11px] font-mono text-muted-foreground tabular-nums">
                           {formatBytes(s.verifiedBytes)} / {formatBytes(s.expectedSizeBytes)} ·{" "}
                           {s.completedParts}/{s.totalParts} parts · expires {formatRelativeDate(s.expiresAt)}

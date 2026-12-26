@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -7,12 +7,15 @@ import {
   Download,
   Eye,
   FolderOpen,
+  FolderPlus,
   Grid3X3,
   Info,
   List,
   Loader2,
   LogOut,
+  Pencil,
   Search,
+  Upload,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -31,17 +34,57 @@ import { useAuth } from "@/features/auth/AuthContext";
 import { FileTypeIcon, FolderIconSvg } from "@/features/files/FileTypeIcon";
 import { useFilePreview } from "@/features/preview/FilePreviewContext";
 import type { PreviewItem } from "@/features/preview/types";
+import { useUploads } from "@/features/uploads/UploadContext";
+import { ACCEPT_ATTRIBUTE } from "@/lib/constants";
 import { toApiClientError } from "@/lib/errors";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
+  createSharedSubfolder,
+  ensureSharedFolderBatch,
   fetchSharedFolderContents,
   fetchSharedWithMe,
   leaveSharedResource,
+  renameSharedFile,
+  renameSharedSubfolder,
   SHARED_WITH_ME_KEY,
   triggerSharedFileDownload,
 } from "./api";
 import type { PrivateSharePermission } from "./types";
+
+function permissionLabel(perm: PrivateSharePermission): string {
+  switch (perm) {
+    case "EDITOR":
+      return "Editor";
+    case "DOWNLOADER":
+      return "Downloader";
+    default:
+      return "Viewer";
+  }
+}
+
+function canPermDownload(perm: PrivateSharePermission): boolean {
+  return perm === "DOWNLOADER" || perm === "EDITOR";
+}
+
+function permissionBadgeVariant(perm: PrivateSharePermission): "default" | "secondary" | "outline" {
+  if (perm === "EDITOR") return "default";
+  if (perm === "DOWNLOADER") return "secondary";
+  return "outline";
+}
+
+interface RenameTarget {
+  type: "FILE" | "FOLDER";
+  id: string;
+  currentName: string;
+  lockVersion?: number;
+}
+
+interface VersionUploadTarget {
+  fileId: string;
+  displayName: string;
+  lockVersion?: number;
+}
 
 interface InfoTarget {
   name: string;
@@ -61,6 +104,7 @@ export function SharedWithMePage() {
   const userId = user?.userId ?? "anon";
   const queryClient = useQueryClient();
   const { openPreview, closePreview } = useFilePreview();
+  const { enqueueSharedFiles, enqueueSharedNewVersion } = useUploads();
 
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [searchText, setSearchText] = useState("");
@@ -69,6 +113,19 @@ export function SharedWithMePage() {
   const [page, setPage] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [infoTarget, setInfoTarget] = useState<InfoTarget | null>(null);
+
+  // Phase 20.2 Editor state
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [versionTarget, setVersionTarget] = useState<VersionUploadTarget | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const versionInputRef = useRef<HTMLInputElement>(null);
 
   const rootQuery = useQuery({
     queryKey: [...SHARED_WITH_ME_KEY(userId), "root", { searchText, typeFilter, sort, page }],
@@ -115,7 +172,7 @@ export function SharedWithMePage() {
     permission: PrivateSharePermission,
     updatedAt?: string
   ) => {
-    const canDownload = permission === "DOWNLOADER";
+    const canDownload = canPermDownload(permission);
     const previewItem: PreviewItem = {
       id: fileId,
       displayName,
@@ -132,6 +189,140 @@ export function SharedWithMePage() {
         : undefined,
     };
     openPreview([previewItem], 0, { recordAccess: false });
+  };
+
+  const canEditCurrentFolder = Boolean(folderId && folderQuery.data?.effectivePermission === "EDITOR");
+
+  const runCollabUploads = (files: File[], targetVersion?: VersionUploadTarget) => {
+    if (!folderId && !targetVersion) return;
+    if (files.length === 0) return;
+    const targetFolderName = folderQuery.data?.displayName ?? "Shared folder";
+    const ownerEmail = folderQuery.data?.ownerEmail;
+    if (targetVersion) {
+      enqueueSharedNewVersion(
+        files[0],
+        targetVersion.fileId,
+        targetVersion.displayName,
+        typeof targetVersion.lockVersion === "number" ? `"v${targetVersion.lockVersion}"` : undefined,
+        { folderId, folderName: targetFolderName, ownerEmail }
+      );
+      return;
+    }
+    enqueueSharedFiles(files, {
+      folderId,
+      folderName: targetFolderName,
+      ownerEmail,
+    });
+  };
+
+  const handleFolderInputPicked = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (!folderId || files.length === 0) return;
+    const dirSet = new Set<string>();
+    const filesByDir = new Map<string, File[]>();
+    for (const f of files) {
+      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+      const parts = rel.split("/").filter(Boolean);
+      const dirPath = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+      if (dirPath) dirSet.add(dirPath);
+      const bucket = filesByDir.get(dirPath) ?? [];
+      bucket.push(f);
+      filesByDir.set(dirPath, bucket);
+    }
+    try {
+      const paths = Array.from(dirSet).sort();
+      const mapNormToId = new Map<string, string>();
+      if (paths.length > 0) {
+        for (let i = 0; i < paths.length; i += 200) {
+          const res = await ensureSharedFolderBatch(folderId, {
+            paths: paths.slice(i, i + 200),
+            conflictPolicy: "MERGE",
+            checkConflictsOnly: false,
+          });
+          for (const m of res.mappings) {
+            if (m.folderId && !m.skipped) {
+              mapNormToId.set(m.relativePath.normalize("NFC").toLowerCase(), m.folderId);
+            }
+          }
+        }
+      }
+      await queryClient.invalidateQueries({ queryKey: SHARED_WITH_ME_KEY(userId) });
+      for (const [dirPath, groupFiles] of filesByDir.entries()) {
+        const destId = dirPath
+          ? mapNormToId.get(dirPath.normalize("NFC").toLowerCase()) ?? folderId
+          : folderId;
+        const label = dirPath ? dirPath.split("/").pop() ?? dirPath : folderQuery.data?.displayName ?? "Shared folder";
+        enqueueSharedFiles(groupFiles, {
+          folderId: destId,
+          folderName: label,
+          ownerEmail: folderQuery.data?.ownerEmail,
+        });
+      }
+      toast.success(`Queued ${files.length} file(s) for shared folder upload`);
+    } catch (err) {
+      handleAccessLost(err);
+    }
+  };
+
+  const handleFileInputPicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length > 0) runCollabUploads(files);
+  };
+
+  const handleVersionInputPicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const target = versionTarget;
+    e.target.value = "";
+    setVersionTarget(null);
+    if (file && target) runCollabUploads([file], target);
+  };
+
+  const handleDropOnFolder = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    if (!canEditCurrentFolder) return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      runCollabUploads(files);
+    }
+  };
+
+  const handleCreateSubfolder = async () => {
+    if (!folderId || !newFolderName.trim()) return;
+    setCreatingFolder(true);
+    try {
+      const created = await createSharedSubfolder(folderId, newFolderName.trim());
+      toast.success(`Created folder "${created.displayName}"`);
+      setNewFolderName("");
+      setNewFolderOpen(false);
+      await queryClient.invalidateQueries({ queryKey: SHARED_WITH_ME_KEY(userId) });
+    } catch (err) {
+      handleAccessLost(err);
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!renameTarget || !renameValue.trim()) return;
+    setRenaming(true);
+    try {
+      if (renameTarget.type === "FOLDER") {
+        await renameSharedSubfolder(renameTarget.id, renameValue.trim(), renameTarget.lockVersion);
+      } else {
+        await renameSharedFile(renameTarget.id, renameValue.trim(), renameTarget.lockVersion);
+      }
+      toast.success(`Renamed to "${renameValue.trim()}"`);
+      setRenameTarget(null);
+      setRenameValue("");
+      await queryClient.invalidateQueries({ queryKey: SHARED_WITH_ME_KEY(userId) });
+    } catch (err) {
+      handleAccessLost(err);
+    } finally {
+      setRenaming(false);
+    }
   };
 
   const handleDownload = async (fileId: string, displayName: string) => {
@@ -176,7 +367,42 @@ export function SharedWithMePage() {
     : rootQuery.data?.totalPages ?? 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5">
+    <div
+      className={cn(
+        "mx-auto w-full max-w-6xl space-y-5 rounded-2xl transition-colors",
+        isDraggingOver && canEditCurrentFolder && "ring-2 ring-primary/60 bg-primary/5"
+      )}
+      onDragOver={(e) => {
+        if (!canEditCurrentFolder) return;
+        e.preventDefault();
+        if (!isDraggingOver) setIsDraggingOver(true);
+      }}
+      onDragLeave={() => setIsDraggingOver(false)}
+      onDrop={handleDropOnFolder}
+    >
+      <input
+        ref={uploadInputRef}
+        type="file"
+        multiple
+        accept={ACCEPT_ATTRIBUTE}
+        onChange={handleFileInputPicked}
+        className="hidden"
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+        onChange={(e) => void handleFolderInputPicked(e)}
+        className="hidden"
+      />
+      <input
+        ref={versionInputRef}
+        type="file"
+        accept={ACCEPT_ATTRIBUTE}
+        onChange={handleVersionInputPicked}
+        className="hidden"
+      />
       {/* Header & Breadcrumbs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
@@ -212,9 +438,28 @@ export function SharedWithMePage() {
           {folderId && folderQuery.data ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span>Shared by {folderQuery.data.ownerEmail}</span>
-              <Badge variant="outline" className="text-[10px]">
-                {folderQuery.data.effectivePermission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+              <Badge variant={permissionBadgeVariant(folderQuery.data.effectivePermission)} className="text-[10px]">
+                {permissionLabel(folderQuery.data.effectivePermission)}
               </Badge>
+              {folderQuery.data.canRenameCurrentFolder && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    setRenameTarget({
+                      type: "FOLDER",
+                      id: folderQuery.data!.folderId,
+                      currentName: folderQuery.data!.displayName,
+                    });
+                    setRenameValue(folderQuery.data!.displayName);
+                  }}
+                >
+                  <Pencil className="mr-1 h-3 w-3" />
+                  Rename folder
+                </Button>
+              )}
               {folderQuery.data.directShareId && (
                 <Button
                   type="button"
@@ -238,7 +483,38 @@ export function SharedWithMePage() {
           )}
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-0.5 self-start">
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {canEditCurrentFolder && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setNewFolderOpen(true)}
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                New folder
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => folderInputRef.current?.click()}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Upload folder
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => uploadInputRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload files
+              </Button>
+            </>
+          )}
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-0.5">
           <Button
             type="button"
             variant={viewMode === "list" ? "secondary" : "ghost"}
@@ -259,6 +535,7 @@ export function SharedWithMePage() {
           >
             <Grid3X3 className="h-4 w-4" />
           </Button>
+          </div>
         </div>
       </div>
 
@@ -345,14 +622,19 @@ export function SharedWithMePage() {
             Files shared with you will appear here.
           </p>
           <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-            When another OBSTRIX user grants you Viewer or Downloader access, it will appear right
-            here without using your storage quota.
+            When another OBSTRIX user grants you Viewer, Downloader, or Editor access, it will
+            appear right here without using your storage quota.
           </p>
         </div>
       ) : folderId && folderQuery.data && folderQuery.data.items.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 px-6 py-14 text-center">
           <FolderOpen className="mb-2 h-8 w-8 text-muted-foreground" strokeWidth={1.5} />
           <p className="text-sm font-medium text-foreground">This shared folder is empty.</p>
+          {canEditCurrentFolder && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Drag and drop files here, or click &ldquo;Upload files&rdquo; or &ldquo;New folder&rdquo;.
+            </p>
+          )}
         </div>
       ) : viewMode === "list" ? (
         <div className="overflow-x-auto rounded-2xl border border-border bg-card">
@@ -411,10 +693,10 @@ export function SharedWithMePage() {
                       </td>
                       <td className="px-3 py-3">
                         <Badge
-                          variant={item.permission === "DOWNLOADER" ? "secondary" : "outline"}
+                          variant={permissionBadgeVariant(item.permission)}
                           className="text-[10px]"
                         >
-                          {item.permission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+                          {permissionLabel(item.permission)}
                         </Badge>
                       </td>
                       <td className="hidden px-3 py-3 font-mono text-muted-foreground tabular-nums md:table-cell">
@@ -445,7 +727,7 @@ export function SharedWithMePage() {
                               <Eye className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          {item.itemType === "FILE" && item.permission === "DOWNLOADER" && (
+                          {item.itemType === "FILE" && canPermDownload(item.permission) && (
                             <Button
                               type="button"
                               variant="ghost"
@@ -526,17 +808,24 @@ export function SharedWithMePage() {
                               contentType={entry.contentType}
                             />
                           )}
-                          <span className="truncate max-w-[260px] sm:max-w-[360px]">
-                            {entry.displayName}
+                          <span className="flex flex-col">
+                            <span className="truncate max-w-[260px] sm:max-w-[360px]">
+                              {entry.displayName}
+                            </span>
+                            {entry.contributorEmail && (
+                              <span className="text-[10px] font-normal text-muted-foreground truncate max-w-[260px]">
+                                Uploaded by {entry.contributorEmail}
+                              </span>
+                            )}
                           </span>
                         </button>
                       </td>
                       <td className="px-3 py-3">
                         <Badge
-                          variant={entry.permission === "DOWNLOADER" ? "secondary" : "outline"}
+                          variant={permissionBadgeVariant(entry.permission)}
                           className="text-[10px]"
                         >
-                          {entry.permission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+                          {permissionLabel(entry.permission)}
                         </Badge>
                       </td>
                       <td className="hidden px-3 py-3 font-mono text-muted-foreground tabular-nums md:table-cell">
@@ -567,7 +856,7 @@ export function SharedWithMePage() {
                               <Eye className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          {entry.entryType === "FILE" && entry.permission === "DOWNLOADER" && (
+                          {entry.entryType === "FILE" && canPermDownload(entry.permission) && (
                             <Button
                               type="button"
                               variant="ghost"
@@ -576,7 +865,50 @@ export function SharedWithMePage() {
                               aria-label={`Download ${entry.displayName}`}
                               onClick={() => void handleDownload(entry.id, entry.displayName)}
                             >
-                              <Download className="h-3.5 w-3.5" />
+                              {busyId === entry.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          )}
+                          {entry.entryType === "FILE" && entry.permission === "EDITOR" && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Upload new version"
+                              aria-label={`Upload new version of ${entry.displayName}`}
+                              onClick={() => {
+                                setVersionTarget({
+                                  fileId: entry.id,
+                                  displayName: entry.displayName,
+                                  lockVersion: entry.lockVersion,
+                                });
+                                versionInputRef.current?.click();
+                              }}
+                            >
+                              <Upload className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {canEditCurrentFolder && entry.permission === "EDITOR" && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Rename"
+                              aria-label={`Rename ${entry.displayName}`}
+                              onClick={() => {
+                                setRenameTarget({
+                                  type: entry.entryType,
+                                  id: entry.id,
+                                  currentName: entry.displayName,
+                                  lockVersion: entry.lockVersion,
+                                });
+                                setRenameValue(entry.displayName);
+                              }}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
                             </Button>
                           )}
                           {entry.directShareId && (
@@ -641,13 +973,13 @@ export function SharedWithMePage() {
                   </button>
                   <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2">
                     <Badge
-                      variant={item.permission === "DOWNLOADER" ? "secondary" : "outline"}
+                      variant={permissionBadgeVariant(item.permission)}
                       className="text-[10px]"
                     >
-                      {item.permission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+                      {permissionLabel(item.permission)}
                     </Badge>
                     <div className="flex items-center gap-0.5">
-                      {item.itemType === "FILE" && item.permission === "DOWNLOADER" && (
+                      {item.itemType === "FILE" && canPermDownload(item.permission) && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -704,12 +1036,12 @@ export function SharedWithMePage() {
                   </button>
                   <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2">
                     <Badge
-                      variant={entry.permission === "DOWNLOADER" ? "secondary" : "outline"}
+                      variant={permissionBadgeVariant(entry.permission)}
                       className="text-[10px]"
                     >
-                      {entry.permission === "DOWNLOADER" ? "Downloader" : "Viewer"}
+                      {permissionLabel(entry.permission)}
                     </Badge>
-                    {entry.entryType === "FILE" && entry.permission === "DOWNLOADER" && (
+                    {entry.entryType === "FILE" && canPermDownload(entry.permission) && (
                       <Button
                         type="button"
                         variant="ghost"
@@ -773,9 +1105,11 @@ export function SharedWithMePage() {
               <div className="flex justify-between gap-2">
                 <dt className="text-muted-foreground">Permission</dt>
                 <dd className="font-medium text-foreground">
-                  {infoTarget.permission === "DOWNLOADER"
-                    ? "Downloader (view, preview & download)"
-                    : "Viewer (view & preview only)"}
+                  {infoTarget.permission === "EDITOR"
+                    ? "Editor (view, preview, download, upload, create folders & rename)"
+                    : infoTarget.permission === "DOWNLOADER"
+                      ? "Downloader (view, preview & download)"
+                      : "Viewer (view & preview only)"}
                 </dd>
               </div>
               {infoTarget.sizeBytes !== null && (
@@ -808,6 +1142,81 @@ export function SharedWithMePage() {
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setInfoTarget(null)}>
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Subfolder Dialog (Editor) */}
+      <Dialog open={newFolderOpen} onOpenChange={(o) => !o && setNewFolderOpen(false)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>New subfolder</DialogTitle>
+            <DialogDescription>
+              Create a subfolder inside this shared directory.
+            </DialogDescription>
+          </DialogHeader>
+          <input
+            type="text"
+            autoFocus
+            maxLength={120}
+            value={newFolderName}
+            onChange={(e) => setNewFolderName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleCreateSubfolder();
+            }}
+            placeholder="Folder name"
+            aria-label="New subfolder name"
+            className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setNewFolderOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={creatingFolder || !newFolderName.trim()}
+              onClick={() => void handleCreateSubfolder()}
+            >
+              {creatingFolder && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Create
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename Dialog (Editor) */}
+      <Dialog open={Boolean(renameTarget)} onOpenChange={(o) => !o && setRenameTarget(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Rename {renameTarget?.type === "FOLDER" ? "folder" : "file"}</DialogTitle>
+            <DialogDescription>
+              Enter a new name for &ldquo;{renameTarget?.currentName}&rdquo;.
+            </DialogDescription>
+          </DialogHeader>
+          <input
+            type="text"
+            autoFocus
+            maxLength={255}
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleRenameSubmit();
+            }}
+            aria-label="New item name"
+            className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setRenameTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={renaming || !renameValue.trim()}
+              onClick={() => void handleRenameSubmit()}
+            >
+              {renaming && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Save
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -61,6 +61,12 @@ public class MultipartVerificationWorker {
     private final MultipartUploadProperties properties;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private ObjectProvider<CollaborativeFinalizationGuard> collaborativeGuardProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setCollaborativeGuardProvider(ObjectProvider<CollaborativeFinalizationGuard> provider) {
+        this.collaborativeGuardProvider = provider;
+    }
 
     MultipartVerificationWorker(JdbcTemplate jdbcTemplate,
                                 AuthService authService,
@@ -107,8 +113,35 @@ public class MultipartVerificationWorker {
             UUID expectedActiveVersionId,
             Long expectedLockVersion,
             long sessionCreatedAtEpochMs,
-            long sessionFencingToken
+            long sessionFencingToken,
+            UUID actorUserId,
+            boolean collaborativeUpload,
+            UUID destinationFolderId
     ) {
+        ClaimedVerification(
+                UUID jobId,
+                long jobToken,
+                int attempts,
+                int maxAttempts,
+                UUID uploadId,
+                UUID ownerUserId,
+                UUID fileId,
+                UUID versionId,
+                String objectKey,
+                String displayName,
+                String declaredContentType,
+                long expectedSizeBytes,
+                String expectedSha256Hex,
+                String duplicatePolicy,
+                UUID expectedActiveVersionId,
+                Long expectedLockVersion,
+                long sessionCreatedAtEpochMs,
+                long sessionFencingToken) {
+            this(jobId, jobToken, attempts, maxAttempts, uploadId, ownerUserId, fileId, versionId,
+                    objectKey, displayName, declaredContentType, expectedSizeBytes, expectedSha256Hex,
+                    duplicatePolicy, expectedActiveVersionId, expectedLockVersion,
+                    sessionCreatedAtEpochMs, sessionFencingToken, null, false, null);
+        }
     }
 
     /** Maximum file size verified synchronously inline right after CompleteMultipartUpload in scale-to-zero cloud mode. */
@@ -336,7 +369,8 @@ public class MultipartVerificationWorker {
                 }
 
                 List<Map<String, Object>> sRows = jdbcTemplate.queryForList("""
-                        SELECT session_state, fencing_token FROM upload_sessions
+                        SELECT session_state, fencing_token, actor_user_id, collaborative_upload, destination_folder_id
+                        FROM upload_sessions
                         WHERE upload_id = ? AND owner_user_id = ?
                         FOR NO KEY UPDATE
                         """, task.uploadId(), task.ownerUserId());
@@ -346,7 +380,25 @@ public class MultipartVerificationWorker {
                     return false;
                 }
 
+                boolean isCollaborative = Boolean.TRUE.equals(sRows.get(0).get("collaborative_upload"));
+                UUID actorUserId = (UUID) sRows.get(0).get("actor_user_id");
+                UUID destFolderId = (UUID) sRows.get(0).get("destination_folder_id");
                 boolean isReplacement = task.expectedActiveVersionId() != null && task.expectedLockVersion() != null;
+                if (isCollaborative) {
+                    CollaborativeFinalizationGuard guard = collaborativeGuardProvider != null
+                            ? collaborativeGuardProvider.getIfAvailable()
+                            : null;
+                    boolean allowed = guard != null && guard.isAuthorizedToFinalize(
+                            actorUserId, task.ownerUserId(), destFolderId, task.fileId(), isReplacement);
+                    if (!allowed) {
+                        markFailedAndScheduleCleanupInTx(task, "SHARED_ACCESS_REVOKED", ts);
+                        if (guard != null) {
+                            guard.onFinalizationRejected(actorUserId, task.ownerUserId(), task.uploadId(), "VERIFY_FINALIZE");
+                        }
+                        return false;
+                    }
+                }
+
                 if (scanProperties.enabled()) {
                     fileLifecycleService.recordScanQueued(task.ownerUserId(), task.versionId(), verifiedShaHex, now);
                     jdbcTemplate.update("""
@@ -404,6 +456,21 @@ public class MultipartVerificationWorker {
                             updated_at = GREATEST(updated_at, ?)
                         WHERE upload_id = ? AND owner_user_id = ?
                         """, ts, ts, task.uploadId(), task.ownerUserId());
+
+                if (isCollaborative && actorUserId != null) {
+                    if (!isReplacement) {
+                        jdbcTemplate.update(
+                                "UPDATE files SET created_by_user_id = COALESCE(created_by_user_id, ?), last_modified_by_user_id = ? WHERE file_id = ? AND owner_user_id = ?",
+                                actorUserId, actorUserId, task.fileId(), task.ownerUserId());
+                    } else {
+                        jdbcTemplate.update(
+                                "UPDATE files SET last_modified_by_user_id = ? WHERE file_id = ? AND owner_user_id = ?",
+                                actorUserId, task.fileId(), task.ownerUserId());
+                    }
+                    jdbcTemplate.update(
+                            "UPDATE file_versions SET uploaded_by_user_id = COALESCE(uploaded_by_user_id, ?) WHERE version_id = ? AND owner_user_id = ?",
+                            actorUserId, task.versionId(), task.ownerUserId());
+                }
 
                 // Count exactly ONE logical upload completion (partial unique index guards replays).
                 activityService.recordUploadSucceeded(
@@ -570,7 +637,8 @@ public class MultipartVerificationWorker {
                     SELECT owner_user_id, target_file_id, target_version_id, object_key,
                            declared_filename, declared_content_type, expected_size_bytes,
                            expected_sha256_hex, duplicate_policy, expected_active_version_id,
-                           expected_lock_version, created_at, fencing_token, session_state
+                           expected_lock_version, created_at, fencing_token, session_state,
+                           actor_user_id, collaborative_upload, destination_folder_id
                     FROM upload_sessions
                     WHERE upload_id = ? AND upload_mode = 'MULTIPART'
                     """, uploadId);
@@ -597,7 +665,10 @@ public class MultipartVerificationWorker {
                     (UUID) s.get("expected_active_version_id"),
                     s.get("expected_lock_version") != null ? ((Number) s.get("expected_lock_version")).longValue() : null,
                     ((Timestamp) s.get("created_at")).toInstant().toEpochMilli(),
-                    ((Number) s.get("fencing_token")).longValue());
+                    ((Number) s.get("fencing_token")).longValue(),
+                    (UUID) s.get("actor_user_id"),
+                    Boolean.TRUE.equals(s.get("collaborative_upload")),
+                    (UUID) s.get("destination_folder_id"));
         });
     }
 
