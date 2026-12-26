@@ -41,6 +41,15 @@ app:
 malware:
   scan:
     enabled: true
+    provider: ${MALWARE_SCAN_PROVIDER:clamav}
     restricted-uploads-disabled: ${MALWARE_SCAN_RESTRICTED_MODE:false}
     host: ${CLAMAV_HOST:}
     port: ${CLAMAV_PORT:3310}
+    sandbox-api-base-url: ${OBSTRIX_SANDBOX_API_BASE_URL:https://api.vercel.com}
+    sandbox-token: ${OBSTRIX_SANDBOX_TOKEN:}
+    vercel-oidc-token: ${VERCEL_OIDC_TOKEN:}
+    sandbox-team-id: ${OBSTRIX_SANDBOX_TEAM_ID:}
+    sandbox-project-id: ${OBSTRIX_SANDBOX_PROJECT_ID:}
+    sandbox-snapshot-id: ${OBSTRIX_SANDBOX_SNAPSHOT_ID:}
+    sandbox-snapshot-name: ${OBSTRIX_SANDBOX_SNAPSHOT_NAME:obstrix-clamav}
+    sandbox-allowed-domain: ${OBSTRIX_SANDBOX_ALLOWED_DOMAIN:}

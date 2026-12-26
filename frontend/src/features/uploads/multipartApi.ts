@@ -226,6 +226,9 @@ export interface TransferConfig {
   defaultPartSizeBytes: number;
   maxPartUrlTtlSeconds: number;
   maxDownloadUrlTtlSeconds: number;
+  uploadsAvailable?: boolean;
+  uploadUnavailableCode?: string | null;
+  uploadUnavailableReason?: string | null;
 }
 
 export interface PresignedPartResponse {

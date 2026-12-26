@@ -12,6 +12,8 @@ import com.objectstorage.file.FolderService.FolderTrashItemDto;
 import com.objectstorage.file.FolderService.FolderTreePageDto;
 import com.objectstorage.identity.AuthenticatedUser;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.scanning.UploadAvailabilityGuard;
+import org.springframework.beans.factory.ObjectProvider;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -45,10 +47,14 @@ class FolderController {
 
     private final FolderService folderService;
     private final RateLimiter rateLimiter;
+    private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
 
-    FolderController(FolderService folderService, RateLimiter rateLimiter) {
+    FolderController(FolderService folderService,
+                     RateLimiter rateLimiter,
+                     ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider) {
         this.folderService = Objects.requireNonNull(folderService);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
+        this.uploadAvailabilityGuardProvider = Objects.requireNonNull(uploadAvailabilityGuardProvider);
     }
 
     record CreateFolderRequest(
@@ -84,6 +90,15 @@ class FolderController {
             @AuthenticationPrincipal AuthenticatedUser principal,
             @RequestBody EnsureFolderBatchRequest request) {
         Objects.requireNonNull(principal, "Authenticated principal is required");
+        boolean checkOnly = Boolean.TRUE.equals(request.checkConflictsOnly());
+        if (!checkOnly) {
+            // Prevent creating empty folder shells for folder uploads when uploads are paused.
+            // Normal manual folder creation (POST /api/v1/folders) remains completely unaffected.
+            UploadAvailabilityGuard guard = uploadAvailabilityGuardProvider.getIfAvailable();
+            if (guard != null) {
+                guard.requireUploadsAvailable();
+            }
+        }
         var limit = rateLimiter.tryConsumeTokenBucket(
                 "folder:write:user:" + principal.userId(), 60, Duration.ofMinutes(1));
         if (!limit.allowed()) {
@@ -96,7 +111,7 @@ class FolderController {
                 request.paths(),
                 request.rootFileNames(),
                 request.conflictPolicy(),
-                Boolean.TRUE.equals(request.checkConflictsOnly()));
+                checkOnly);
         return ResponseEntity.ok(result);
     }
 

@@ -11,6 +11,8 @@ import com.objectstorage.identity.PasswordResetService;
 import com.objectstorage.identity.PostgresRateLimiter;
 import com.objectstorage.identity.UserSessionService;
 import com.objectstorage.navigation.NavigationService;
+import com.objectstorage.scanning.MalwareScanner;
+import com.objectstorage.scanning.VercelSandboxMalwareScanner;
 import com.objectstorage.security.SecurityEventService;
 import com.objectstorage.sharing.ShareService;
 import com.objectstorage.upload.MalwareScanWorker;
@@ -19,7 +21,10 @@ import com.objectstorage.upload.MultipartExpiryWorker;
 import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
 import com.objectstorage.upload.MultipartVerificationWorker;
 import com.objectstorage.upload.MultipartVerificationWorker.VerificationSummary;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -34,6 +39,8 @@ import java.util.Objects;
  */
 @Service
 public class CloudMaintenanceService {
+
+    private static final Logger log = LoggerFactory.getLogger(CloudMaintenanceService.class);
 
     private final MultipartVerificationWorker verificationWorker;
     private final MalwareScanWorker malwareScanWorker;
@@ -51,6 +58,12 @@ public class CloudMaintenanceService {
     private final ShareService shareService;
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
+    private ObjectProvider<MalwareScanner> malwareScannerProvider;
+
+    @Autowired(required = false)
+    void setMalwareScannerProvider(ObjectProvider<MalwareScanner> malwareScannerProvider) {
+        this.malwareScannerProvider = malwareScannerProvider;
+    }
 
     CloudMaintenanceService(MultipartVerificationWorker verificationWorker,
                             MalwareScanWorker malwareScanWorker,
@@ -111,6 +124,16 @@ public class CloudMaintenanceService {
 
     public MaintenanceReport runAll() {
         Instant now = clock.instant();
+        if (malwareScannerProvider != null
+                && malwareScannerProvider.getIfAvailable() instanceof VercelSandboxMalwareScanner sandboxScanner) {
+            try {
+                var refresh = sandboxScanner.refreshSignaturesIfNeeded();
+                log.info("Vercel Sandbox signature maintenance status={} snapshotId={} pruned={}",
+                        refresh.status(), refresh.snapshotId(), refresh.prunedCount());
+            } catch (RuntimeException ex) {
+                log.warn("Vercel Sandbox signature refresh skipped (type={})", ex.getClass().getSimpleName());
+            }
+        }
         VerificationSummary verifications = verificationWorker.runVerificationBatch();
         ScanBatchSummary malwareScans = malwareScanWorker.runScanBatch();
         ExpirySweepSummary expiry = expiryWorker.runExpirySweep();

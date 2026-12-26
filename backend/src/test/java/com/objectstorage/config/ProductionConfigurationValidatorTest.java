@@ -161,4 +161,39 @@ class ProductionConfigurationValidatorTest {
         assertTrue(ProductionConfigurationValidator.validate(nonVercelEmpty, false)
                 .stream().anyMatch(e -> e.contains("SESSION_TRUSTED_PROXIES")));
     }
+
+    @Test
+    void vercelSandboxProviderValidatesOidcOrTokenSnapshotAndHttpsApiBase() {
+        MockEnvironment validStaticToken = validProdEnv()
+                .withProperty("malware.scan.provider", "vercel-sandbox")
+                .withProperty("malware.scan.host", "")
+                .withProperty("malware.scan.sandbox-api-base-url", "https://api.vercel.com")
+                .withProperty("malware.scan.sandbox-token", "synthetic-token")
+                .withProperty("malware.scan.sandbox-snapshot-id", "snap_123");
+        assertTrue(ProductionConfigurationValidator.validate(validStaticToken, false).isEmpty(),
+                "Valid OBSTRIX_SANDBOX_TOKEN config must pass without CLAMAV_HOST");
+
+        MockEnvironment validOidc = validProdEnv()
+                .withProperty("malware.scan.provider", "vercel-sandbox")
+                .withProperty("malware.scan.host", "")
+                .withProperty("malware.scan.sandbox-api-base-url", "https://api.vercel.com")
+                .withProperty("malware.scan.vercel-oidc-token", "synthetic-oidc-jwt")
+                .withProperty("malware.scan.sandbox-snapshot-id", "snap_123");
+        assertTrue(ProductionConfigurationValidator.validate(validOidc, false).isEmpty(),
+                "System-managed VERCEL_OIDC_TOKEN must satisfy sandbox auth without static token");
+
+        MockEnvironment missingFields = validProdEnv()
+                .withProperty("malware.scan.provider", "vercel-sandbox")
+                .withProperty("malware.scan.host", "")
+                .withProperty("malware.scan.sandbox-api-base-url", "http://api.vercel.com")
+                .withProperty("malware.scan.sandbox-token", "")
+                .withProperty("malware.scan.vercel-oidc-token", "")
+                .withProperty("malware.scan.sandbox-snapshot-id", "")
+                .withProperty("malware.scan.sandbox-allowed-domain", "*.backblazeb2.com");
+        List<String> errs = ProductionConfigurationValidator.validate(missingFields, false);
+        assertTrue(errs.stream().anyMatch(e -> e.contains("OBSTRIX_SANDBOX_API_BASE_URL")), errs.toString());
+        assertTrue(errs.stream().anyMatch(e -> e.contains("VERCEL_OIDC_TOKEN") && e.contains("OBSTRIX_SANDBOX_TOKEN")), errs.toString());
+        assertTrue(errs.stream().anyMatch(e -> e.contains("OBSTRIX_SANDBOX_SNAPSHOT_ID")), errs.toString());
+        assertTrue(errs.stream().anyMatch(e -> e.contains("OBSTRIX_SANDBOX_ALLOWED_DOMAIN")), errs.toString());
+    }
 }

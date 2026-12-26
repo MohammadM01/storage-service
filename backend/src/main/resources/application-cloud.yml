@@ -130,10 +130,21 @@ app:
 malware:
   scan:
     enabled: ${MALWARE_SCAN_ENABLED:true}
+    provider: ${MALWARE_SCAN_PROVIDER:clamav}
     host: ${CLAMAV_HOST:}
     port: ${CLAMAV_PORT:3310}
     max-signature-age-hours: ${CLAMAV_MAX_SIGNATURE_AGE_HOURS:72}
     worker-enabled: ${MALWARE_SCAN_WORKER_ENABLED:false}
+    sandbox-api-base-url: ${OBSTRIX_SANDBOX_API_BASE_URL:https://api.vercel.com}
+    sandbox-token: ${OBSTRIX_SANDBOX_TOKEN:}
+    vercel-oidc-token: ${VERCEL_OIDC_TOKEN:}
+    sandbox-team-id: ${OBSTRIX_SANDBOX_TEAM_ID:}
+    sandbox-project-id: ${OBSTRIX_SANDBOX_PROJECT_ID:}
+    sandbox-snapshot-id: ${OBSTRIX_SANDBOX_SNAPSHOT_ID:}
+    sandbox-snapshot-name: ${OBSTRIX_SANDBOX_SNAPSHOT_NAME:obstrix-clamav}
+    sandbox-vcpus: ${OBSTRIX_SANDBOX_VCPUS:2}
+    sandbox-timeout-ms: ${OBSTRIX_SANDBOX_TIMEOUT_MS:180000}
+    sandbox-allowed-domain: ${OBSTRIX_SANDBOX_ALLOWED_DOMAIN:}
 
 management:
   health:

@@ -36,6 +36,7 @@ public class UploadAvailabilityGuard {
                     "scanner-unavailable",
                     "Uploads Temporarily Unavailable",
                     "Malware scanning is unavailable in this deployment, so new cloud uploads are paused. "
+                            + "Nothing was uploaded or quarantined. "
                             + "Existing verified files, previews, downloads, sharing, and the local /demo workspace remain available.",
                     "SCANNER_UNAVAILABLE");
         }

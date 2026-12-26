@@ -151,6 +151,8 @@ interface UploadContextValue {
   resumableSessions: ResumableSessionSummary[];
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
+  uploadsAvailable: boolean;
+  uploadUnavailableReason: string | null;
   enqueueFiles: (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => void;
   enqueueSharedFiles: (files: File[], sharedTarget: SharedUploadTarget) => void;
   enqueueSharedNewVersion: (
@@ -283,10 +285,34 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   });
   const directUploadsEnabledRef = useRef(false);
   const directOnlyTransfersRef = useRef(false);
+  const uploadsAvailable = transferConfigQuery.data?.uploadsAvailable !== false;
+  const uploadUnavailableReason =
+    transferConfigQuery.data?.uploadUnavailableReason ??
+    "Malware scanning is unavailable in this deployment, so new cloud uploads are paused. Nothing was uploaded or quarantined.";
+  const uploadsAvailableRef = useRef(true);
+  const uploadUnavailableReasonRef = useRef<string | null>(null);
   useEffect(() => {
     directUploadsEnabledRef.current = Boolean(transferConfigQuery.data?.directUploadsEnabled);
     directOnlyTransfersRef.current = Boolean(transferConfigQuery.data?.directOnlyTransfers);
-  }, [transferConfigQuery.data?.directOnlyTransfers, transferConfigQuery.data?.directUploadsEnabled]);
+    uploadsAvailableRef.current = uploadsAvailable;
+    uploadUnavailableReasonRef.current = uploadUnavailableReason;
+  }, [
+    transferConfigQuery.data?.directOnlyTransfers,
+    transferConfigQuery.data?.directUploadsEnabled,
+    uploadsAvailable,
+    uploadUnavailableReason,
+  ]);
+
+  const ensureUploadsAvailable = useCallback((): boolean => {
+    if (!uploadsAvailableRef.current) {
+      toast.error(
+        uploadUnavailableReasonRef.current ??
+          "Malware scanning is unavailable in this deployment, so new cloud uploads are paused. Nothing was uploaded or quarantined."
+      );
+      return false;
+    }
+    return true;
+  }, []);
 
   const resumableQuery = useQuery({
     queryKey: RESUMABLE_UPLOADS_QUERY_KEY,
@@ -925,9 +951,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
             etaSeconds: null,
           });
           await sleep(VERIFY_POLL_INTERVAL_MS, signal);
-          // In scale-to-zero direct-only cloud mode, actively drive bounded durable verification via POST.
+          // In scale-to-zero direct-only cloud mode, actively drive bounded durable verification and scanning via POST.
           finalSession =
-            directOnlyTransfersRef.current && finalSession.sessionState !== "PENDING_SCAN"
+            directOnlyTransfersRef.current
               ? await verifyMultipartSession(session.uploadId, isShared)
               : await getMultipartSession(session.uploadId, isShared);
         }
@@ -1078,6 +1104,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const enqueueFiles = useCallback(
     (files: File[], duplicatePolicy: DuplicatePolicy, destinationFolderId?: string | null) => {
       if (files.length === 0) return;
+      if (!ensureUploadsAvailable()) return;
       const newItems: UploadQueueItem[] = [];
 
       for (const file of files) {
@@ -1111,12 +1138,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         toast.warning(`${rejected} file(s) skipped due to type or size restrictions.`);
       }
     },
-    []
+    [ensureUploadsAvailable]
   );
 
   const enqueueSharedFiles = useCallback(
     (files: File[], sharedTarget: SharedUploadTarget) => {
       if (files.length === 0 || !sharedTarget.folderId) return;
+      if (!ensureUploadsAvailable()) return;
       const newItems: UploadQueueItem[] = [];
       for (const file of files) {
         const validationError = validateUploadFile(file);
@@ -1143,7 +1171,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       setItems((prev) => [...newItems, ...prev]);
       setDrawerOpen(true);
     },
-    []
+    [ensureUploadsAvailable]
   );
 
   const enqueueSharedNewVersion = useCallback(
@@ -1154,6 +1182,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       ifMatch: string | undefined,
       sharedTarget: SharedUploadTarget
     ) => {
+      if (!ensureUploadsAvailable()) return;
       const validationError = validateUploadFile(file);
       const mode =
         directOnlyTransfersRef.current || file.size > MAX_SIMPLE_UPLOAD_BYTES ? "MULTIPART" : "SIMPLE";
@@ -1179,11 +1208,15 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       setItems((prev) => [item, ...prev]);
       setDrawerOpen(true);
     },
-    []
+    [ensureUploadsAvailable]
   );
 
   const enqueueFolderUpload = useCallback(
     async (plan: FolderUploadConfirmPlan) => {
+      // Check upload availability BEFORE creating any folder metadata, upload sessions, or queue rows!
+      if (!ensureUploadsAvailable()) {
+        return;
+      }
       const {
         discovery,
         destinationFolderId,
@@ -1303,7 +1336,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [invalidateAfterChange]
+    [ensureUploadsAvailable, invalidateAfterChange]
   );
 
   const pauseGroup = useCallback(
@@ -1404,6 +1437,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
   const enqueueNewVersion = useCallback(
     (file: File, targetFileId: string, targetDisplayName: string, ifMatch?: string) => {
+      if (!ensureUploadsAvailable()) return false;
       const validationError = validateUploadFile(file);
       const id = generateIdempotencyKey();
       const mode =
@@ -1430,7 +1464,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       setDrawerOpen(true);
       return true;
     },
-    []
+    [ensureUploadsAvailable]
   );
 
   const pauseUpload = useCallback(
@@ -1630,6 +1664,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         resumableSessions: resumableQuery.data ?? [],
         drawerOpen,
         setDrawerOpen,
+        uploadsAvailable,
+        uploadUnavailableReason: uploadsAvailable ? null : uploadUnavailableReason,
         enqueueFiles,
         enqueueSharedFiles,
         enqueueSharedNewVersion,

@@ -27,5 +27,6 @@ class UploadAvailabilityGuardTest {
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
         assertEquals("SCANNER_UNAVAILABLE", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("Malware scanning is unavailable"));
+        assertTrue(ex.getMessage().contains("Nothing was uploaded or quarantined"));
     }
 }

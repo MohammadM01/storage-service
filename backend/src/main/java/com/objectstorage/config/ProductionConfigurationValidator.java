@@ -148,15 +148,37 @@ public class ProductionConfigurationValidator implements InitializingBean {
             errors.add("EMAIL_FROM_ADDRESS must be a valid real sender domain (not .local).");
         }
 
-        // Malware scanning (must stay enabled; restricted upload-paused mode explicitly blocks all cloud uploads).
+        // Malware scanning (must stay enabled; supports ClamAV TCP, ephemeral Vercel Sandbox, or explicit restricted mode).
         boolean restrictedUploadsDisabled =
                 env.getProperty("malware.scan.restricted-uploads-disabled", Boolean.class, false);
         if (!env.getProperty("malware.scan.enabled", Boolean.class, true)) {
             errors.add("MALWARE_SCAN_ENABLED must be true in production.");
         } else if (!restrictedUploadsDisabled) {
-            String clamHost = lower(env.getProperty("malware.scan.host", ""));
-            if (clamHost.isEmpty() || LOCAL_HOSTS.contains(clamHost)) {
-                errors.add("CLAMAV_HOST must reference a private scanner service hostname (not blank or loopback).");
+            String scanProvider = lower(env.getProperty("malware.scan.provider", "clamav"));
+            if ("vercel-sandbox".equals(scanProvider)) {
+                String apiBase = trim(env.getProperty("malware.scan.sandbox-api-base-url", "https://api.vercel.com"));
+                validateHttpsPublicUrl("OBSTRIX_SANDBOX_API_BASE_URL", apiBase, errors);
+                boolean hasOidc = !isBlank(env.getProperty("malware.scan.vercel-oidc-token", ""))
+                        || !isBlank(env.getProperty("VERCEL_OIDC_TOKEN", ""));
+                boolean hasToken = !isBlank(env.getProperty("malware.scan.sandbox-token", ""))
+                        || !isBlank(env.getProperty("OBSTRIX_SANDBOX_TOKEN", ""));
+                if (!hasOidc && !hasToken) {
+                    errors.add("VERCEL_OIDC_TOKEN or OBSTRIX_SANDBOX_TOKEN is required when MALWARE_SCAN_PROVIDER=vercel-sandbox.");
+                }
+                if (isBlank(env.getProperty("malware.scan.sandbox-snapshot-id", ""))) {
+                    errors.add("OBSTRIX_SANDBOX_SNAPSHOT_ID is required when MALWARE_SCAN_PROVIDER=vercel-sandbox.");
+                }
+                String allowedDomain = trim(env.getProperty("malware.scan.sandbox-allowed-domain", ""));
+                if (allowedDomain.contains("*")) {
+                    errors.add("OBSTRIX_SANDBOX_ALLOWED_DOMAIN must not contain wildcards.");
+                }
+            } else if ("clamav".equals(scanProvider)) {
+                String clamHost = lower(env.getProperty("malware.scan.host", ""));
+                if (clamHost.isEmpty() || LOCAL_HOSTS.contains(clamHost)) {
+                    errors.add("CLAMAV_HOST must reference a private scanner service hostname (not blank or loopback).");
+                }
+            } else {
+                errors.add("MALWARE_SCAN_PROVIDER must be 'clamav' or 'vercel-sandbox'.");
             }
         }
 

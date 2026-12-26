@@ -23,7 +23,9 @@ import {
 } from "@/components/ui/dialog";
 import { ensureFolderBatch, type FolderUploadConflictPolicy } from "@/features/files/foldersApi";
 import { MoveCopyDialog } from "@/features/files/MoveCopyDialog";
+import { Link } from "react-router-dom";
 import { fetchQuota, QUOTA_QUERY_KEY } from "@/features/quota/api";
+import { useUploads } from "@/features/uploads/UploadContext";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { DirectoryDiscoveryResult, DiscoveryProgress } from "./folderDiscovery";
@@ -65,6 +67,7 @@ export function FolderUploadPreviewDialog({
   onOpenChange,
   onConfirm,
 }: FolderUploadPreviewDialogProps) {
+  const { uploadsAvailable, uploadUnavailableReason } = useUploads();
   const [destFolderId, setDestFolderId] = useState<string | null>(initialDestinationFolderId);
   const [destLabel, setDestLabel] = useState<string>(initialDestinationLabel);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -163,6 +166,7 @@ export function FolderUploadPreviewDialog({
   const emptyFolderCount = discovery?.emptyFolderPaths.length ?? 0;
   const supportedCount = discovery?.supportedFiles.length ?? 0;
   const canConfirm =
+    uploadsAvailable &&
     Boolean(discovery) &&
     !scanning &&
     !submitting &&
@@ -186,6 +190,32 @@ export function FolderUploadPreviewDialog({
           </DialogHeader>
 
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3 sm:px-6 sm:py-4 space-y-3.5">
+          {!uploadsAvailable && (
+            <div
+              role="alert"
+              className="flex min-w-0 items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+              <div className="min-w-0 space-y-1 leading-relaxed break-words">
+                <p className="font-semibold">Cloud uploads are currently paused</p>
+                <p className="text-muted-foreground">
+                  {uploadUnavailableReason ??
+                    "Malware scanning is unavailable in this deployment. No folders will be created and nothing will be uploaded or quarantined."}
+                </p>
+                <p className="text-muted-foreground">
+                  No empty folders will be created.{" "}
+                  <Link
+                    to="/demo"
+                    onClick={() => onOpenChange(false)}
+                    className="font-medium text-brand-turquoise-deep hover:underline"
+                  >
+                    Try the local /demo workspace
+                  </Link>
+                  .
+                </p>
+              </div>
+            </div>
+          )}
           {/* Scanning progress state */}
           {scanning && (
             <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-5 text-center">

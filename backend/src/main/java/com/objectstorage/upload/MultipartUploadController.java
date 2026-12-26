@@ -62,6 +62,7 @@ class MultipartUploadController {
     private final MultipartUploadService multipartService;
     private final DirectMultipartService directMultipartService;
     private final MultipartVerificationWorker verificationWorker;
+    private final MalwareScanWorker malwareScanWorker;
     private final RateLimiter rateLimiter;
     private final ObjectProvider<StorageProperties> storagePropertiesProvider;
     private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
@@ -70,6 +71,7 @@ class MultipartUploadController {
     MultipartUploadController(MultipartUploadService multipartService,
                               DirectMultipartService directMultipartService,
                               MultipartVerificationWorker verificationWorker,
+                              MalwareScanWorker malwareScanWorker,
                               RateLimiter rateLimiter,
                               ObjectProvider<StorageProperties> storagePropertiesProvider,
                               ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider,
@@ -77,6 +79,7 @@ class MultipartUploadController {
         this.multipartService = Objects.requireNonNull(multipartService);
         this.directMultipartService = Objects.requireNonNull(directMultipartService);
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
+        this.malwareScanWorker = Objects.requireNonNull(malwareScanWorker);
         this.rateLimiter = Objects.requireNonNull(rateLimiter);
         this.storagePropertiesProvider = Objects.requireNonNull(storagePropertiesProvider);
         this.uploadAvailabilityGuardProvider = Objects.requireNonNull(uploadAvailabilityGuardProvider);
@@ -326,6 +329,12 @@ class MultipartUploadController {
                     "Upload Not Ready For Verification",
                     "Complete the multipart upload before triggering verification.",
                     "UPLOAD_STATE_CONFLICT");
+        }
+        if ("PENDING_SCAN".equals(state)) {
+            if (current.targetVersionId() != null) {
+                malwareScanWorker.scanSingleVersion(current.targetVersionId());
+            }
+            return ResponseEntity.ok(multipartService.getSession(principal.userId(), uploadId));
         }
         verificationWorker.verifySingleUpload(uploadId);
         return ResponseEntity.ok(multipartService.getSession(principal.userId(), uploadId));

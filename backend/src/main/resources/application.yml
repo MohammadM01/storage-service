@@ -223,6 +223,7 @@ app:
 malware:
   scan:
     enabled: ${MALWARE_SCAN_ENABLED:true}
+    provider: ${MALWARE_SCAN_PROVIDER:clamav}
     host: ${CLAMAV_HOST:127.0.0.1}
     port: ${CLAMAV_PORT:3310}
     connect-timeout-ms: ${CLAMAV_CONNECT_TIMEOUT_MS:5000}

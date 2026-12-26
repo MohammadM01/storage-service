@@ -48,6 +48,10 @@ export class ApiClientError extends Error {
   }
 
   get isRetryable(): boolean {
+    // Configuration-paused scanner rejections must never auto-retry.
+    if (this.errorCode === "SCANNER_UNAVAILABLE") {
+      return false;
+    }
     if (this.status === 0 || this.status === 408 || this.status === 429 || this.status === 502 || this.status === 503 || this.status === 504) {
       return true;
     }
@@ -107,7 +111,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   IMAGE_DIMENSIONS_EXCEEDED: "This image has invalid or excessively large dimensions.",
   MALWARE_DETECTED: "Malware detected. The file was quarantined, rejected, and scheduled for permanent removal.",
   SCAN_LIMIT_EXCEEDED: "This file exceeded malware scanner inspection limits and was rejected.",
-  SCANNER_UNAVAILABLE: "Security scanner is temporarily unavailable. Your file remains quarantined until scanned.",
+  SCANNER_UNAVAILABLE: "Malware scanning is unavailable in this deployment, so new cloud uploads are paused. Nothing was uploaded or quarantined.",
+  SANDBOX_QUOTA_EXHAUSTED: "The malware scanner monthly free-tier allowance is exhausted. New cloud uploads are paused until reset; nothing was uploaded or quarantined.",
   SCAN_TIMEOUT: "Security scan timed out. Your file remains quarantined for retry.",
   SIGNATURES_STALE: "Security scanner definitions are out of date. Uploads remain quarantined until updated.",
   INCONCLUSIVE_RESULT: "Security scan returned an inconclusive result. The file remains quarantined.",

@@ -472,6 +472,15 @@ public class CollaborativeWriteService {
 
     public MultipartSessionDto verify(UUID actorUserId, UUID uploadId) {
         SessionOwnershipRef ref = requireSessionForActorOrOwner(actorUserId, uploadId);
+        if ("PENDING_SCAN".equals(ref.sessionState())) {
+            if (ref.targetVersionId() != null) {
+                try {
+                    malwareScanWorker.scanSingleVersion(ref.targetVersionId());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return multipartUploadService.getSession(ref.ownerUserId(), uploadId);
+        }
         boolean verified = false;
         try {
             verified = verificationWorker.verifySingleUpload(uploadId);

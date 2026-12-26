@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
-import { useMatch } from "react-router-dom";
-import { UploadCloud } from "lucide-react";
+import { Link, useMatch } from "react-router-dom";
+import { AlertTriangle, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,7 +20,7 @@ interface UploadDialogProps {
 }
 
 export function UploadDialog({ open, onOpenChange }: UploadDialogProps) {
-  const { enqueueFiles } = useUploads();
+  const { enqueueFiles, uploadsAvailable, uploadUnavailableReason } = useUploads();
   const folderMatch = useMatch("/folders/:folderId");
   const currentFolderId = folderMatch?.params.folderId ?? null;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -28,6 +28,7 @@ export function UploadDialog({ open, onOpenChange }: UploadDialogProps) {
   const [duplicatePolicy, setDuplicatePolicy] = useState<DuplicatePolicy>("KEEP_BOTH");
 
   const handleFiles = (fileList: FileList | null) => {
+    if (!uploadsAvailable) return;
     if (!fileList || fileList.length === 0) return;
     enqueueFiles(Array.from(fileList), duplicatePolicy, currentFolderId);
     onOpenChange(false);
@@ -55,15 +56,39 @@ export function UploadDialog({ open, onOpenChange }: UploadDialogProps) {
           </DialogDescription>
         </DialogHeader>
 
+        {!uploadsAvailable && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 p-3.5 text-xs text-foreground"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <div className="min-w-0 space-y-1.5 leading-relaxed">
+              <p className="font-semibold">Cloud uploads are currently paused</p>
+              <p className="text-muted-foreground">
+                {uploadUnavailableReason ??
+                  "Malware scanning is unavailable in this deployment. Nothing will be uploaded or quarantined."}
+              </p>
+              <Link
+                to="/demo"
+                onClick={() => onOpenChange(false)}
+                className="inline-block font-medium text-brand-turquoise-deep hover:underline"
+              >
+                Try uploading in the local 10 MB /demo workspace →
+              </Link>
+            </div>
+          </div>
+        )}
+
         <div
           onDragOver={(e) => {
             e.preventDefault();
-            setDragging(true);
+            if (uploadsAvailable) setDragging(true);
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
           className={cn(
             "flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors",
+            !uploadsAvailable && "opacity-60 pointer-events-none",
             dragging
               ? "border-primary bg-accent/60"
               : "border-border bg-background/50 hover:border-primary/50"

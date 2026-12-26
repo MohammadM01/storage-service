@@ -6,6 +6,7 @@ import com.objectstorage.common.exception.ApiException;
 import com.objectstorage.common.exception.RateLimitExceededException;
 import com.objectstorage.identity.AuthService;
 import com.objectstorage.identity.RateLimiter;
+import com.objectstorage.scanning.UploadAvailabilityGuard;
 import com.objectstorage.storage.MultipartStoragePort;
 import com.objectstorage.storage.MultipartStoragePort.MultipartPartInfo;
 import com.objectstorage.storage.StorageOutcome;
@@ -58,6 +59,7 @@ public class DirectMultipartService {
     private final ObjectProvider<StorageProperties> storagePropsProvider;
     private final ObjectProvider<StorageUrlSigner> urlSignerProvider;
     private final ObjectProvider<MultipartStoragePort> multipartStorageProvider;
+    private final ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider;
     private final TransactionTemplate tx;
     private final Clock clock;
 
@@ -69,6 +71,7 @@ public class DirectMultipartService {
                            ObjectProvider<StorageProperties> storagePropsProvider,
                            ObjectProvider<StorageUrlSigner> urlSignerProvider,
                            ObjectProvider<MultipartStoragePort> multipartStorageProvider,
+                           ObjectProvider<UploadAvailabilityGuard> uploadAvailabilityGuardProvider,
                            PlatformTransactionManager transactionManager,
                            Clock clock) {
         this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate);
@@ -79,6 +82,7 @@ public class DirectMultipartService {
         this.storagePropsProvider = Objects.requireNonNull(storagePropsProvider);
         this.urlSignerProvider = Objects.requireNonNull(urlSignerProvider);
         this.multipartStorageProvider = Objects.requireNonNull(multipartStorageProvider);
+        this.uploadAvailabilityGuardProvider = uploadAvailabilityGuardProvider;
         this.tx = new TransactionTemplate(Objects.requireNonNull(transactionManager));
         this.clock = Objects.requireNonNull(clock);
     }
@@ -89,8 +93,21 @@ public class DirectMultipartService {
             boolean directOnlyTransfers,
             int defaultPartSizeBytes,
             long maxPartUrlTtlSeconds,
-            long maxDownloadUrlTtlSeconds
+            long maxDownloadUrlTtlSeconds,
+            boolean uploadsAvailable,
+            String uploadUnavailableCode,
+            String uploadUnavailableReason
     ) {
+        public TransferConfigDto(boolean directUploadsEnabled,
+                                 boolean directDownloadsEnabled,
+                                 boolean directOnlyTransfers,
+                                 int defaultPartSizeBytes,
+                                 long maxPartUrlTtlSeconds,
+                                 long maxDownloadUrlTtlSeconds) {
+            this(directUploadsEnabled, directDownloadsEnabled, directOnlyTransfers,
+                    defaultPartSizeBytes, maxPartUrlTtlSeconds, maxDownloadUrlTtlSeconds,
+                    true, null, null);
+        }
     }
 
     public record PresignedPartDto(
@@ -125,13 +142,26 @@ public class DirectMultipartService {
         StorageProperties props = storagePropsProvider.getIfAvailable();
         StorageUrlSigner signer = urlSignerProvider.getIfAvailable();
         boolean available = props != null && signer != null;
+        UploadAvailabilityGuard guard = uploadAvailabilityGuardProvider != null
+                ? uploadAvailabilityGuardProvider.getIfAvailable()
+                : null;
+        boolean restricted = guard != null && guard.isRestrictedMode();
+        String unavailableCode = restricted ? "SCANNER_UNAVAILABLE" : null;
+        String unavailableReason = restricted
+                ? "Malware scanning is unavailable in this deployment, so new cloud uploads are paused. "
+                        + "Nothing was uploaded or quarantined. Existing verified files, previews, downloads, "
+                        + "sharing, and the local /demo workspace remain available."
+                : null;
         return new TransferConfigDto(
                 available && props.directUploadsEnabled(),
                 available && props.directDownloadsEnabled(),
                 available && props.directOnlyTransfers(),
                 multipartProps.defaultPartSizeBytes(),
                 S3UrlSignerAdapter.MAX_UPLOAD_PART_TTL.toSeconds(),
-                S3UrlSignerAdapter.MAX_DOWNLOAD_TTL.toSeconds());
+                S3UrlSignerAdapter.MAX_DOWNLOAD_TTL.toSeconds(),
+                !restricted,
+                unavailableCode,
+                unavailableReason);
     }
 
     public PresignedPartDto presignPart(UUID ownerUserId,
