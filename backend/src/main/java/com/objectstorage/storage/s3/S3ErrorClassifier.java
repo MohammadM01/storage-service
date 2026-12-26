@@ -66,6 +66,20 @@ final class S3ErrorClassifier {
             String code = errorCode(ex);
             if (status == 401 || status == 403 || "AccessDenied".equals(code)
                     || "SignatureDoesNotMatch".equals(code) || "InvalidAccessKeyId".equals(code)) {
+                String msg = errorMessage(ex);
+                String lowerMsg = msg != null ? msg.toLowerCase(java.util.Locale.ROOT) : "";
+                // Backblaze B2 returns HTTP 403 AccessDenied when free-tier daily Class B download
+                // bandwidth or transaction cap is exhausted. Classify as TRANSIENT_FAILURE rather
+                // than permanent credential denial so operators see the true cause and never lose
+                // track of cap resets (00:00 UTC).
+                if (lowerMsg.contains("cap exceeded") || lowerMsg.contains("bandwidth")
+                        || lowerMsg.contains("class b")) {
+                    return StorageResult.failure(
+                            StorageOutcome.TRANSIENT_FAILURE,
+                            status,
+                            "STORAGE_CAP_EXCEEDED",
+                            "Storage provider daily download bandwidth or transaction cap exceeded");
+                }
                 return StorageResult.failure(
                         StorageOutcome.ACCESS_DENIED, status, code, "Storage access denied");
             }
@@ -114,5 +128,12 @@ final class S3ErrorClassifier {
             return null;
         }
         return ex.awsErrorDetails().errorCode();
+    }
+
+    private static String errorMessage(S3Exception ex) {
+        if (ex.awsErrorDetails() == null || ex.awsErrorDetails().errorMessage() == null) {
+            return null;
+        }
+        return ex.awsErrorDetails().errorMessage();
     }
 }

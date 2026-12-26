@@ -67,6 +67,15 @@ const MAX_AUTO_RETRIES = 3;
 const RETRY_BASE_MS = 1_500;
 const RETRY_CAP_MS = 15_000;
 const VERIFY_POLL_INTERVAL_MS = 2_000;
+const STORAGE_CAP_PAUSED_MESSAGE =
+  "Upload received. Verification is temporarily paused due to a storage provider limit. We'll retry automatically.";
+
+function isPausedForStorageCap(sessionState: string, errorCode: string | null | undefined): boolean {
+  return (
+    (sessionState === "PENDING_VERIFICATION" || sessionState === "PENDING_SCAN") &&
+    errorCode === "STORAGE_CAP_EXCEEDED"
+  );
+}
 const ENSURE_BATCH_CHUNK_SIZE = 200;
 const PRESIGN_BATCH_SIZE = 32;
 const CONFIRM_BATCH_SIZE = 4;
@@ -1140,7 +1149,11 @@ export function UploadProvider({ children }: { children: ReactNode }) {
 
         // 4. Complete assembly on backend (202 Accepted -> PENDING_VERIFICATION).
         let finalSession: MultipartSession;
-        if (session.sessionState === "PENDING_VERIFICATION" || session.sessionState === "COMPLETING") {
+        if (
+          session.sessionState === "PENDING_VERIFICATION" ||
+          session.sessionState === "COMPLETING" ||
+          session.sessionState === "PENDING_SCAN"
+        ) {
           finalSession = session;
         } else {
           updateItem(item.id, {
@@ -1160,6 +1173,21 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           finalSession.sessionState === "COMPLETING" ||
           finalSession.sessionState === "PENDING_SCAN"
         ) {
+          if (isPausedForStorageCap(finalSession.sessionState, finalSession.errorCode)) {
+            // Stop aggressive polling when deferred until provider cap reset (00:05 UTC).
+            updateItem(item.id, {
+              status: "paused",
+              progress: 99,
+              uploadedBytes: finalSession.expectedSizeBytes,
+              speedBytesPerSec: null,
+              etaSeconds: null,
+              errorCode: "STORAGE_CAP_EXCEEDED",
+              errorMessage: STORAGE_CAP_PAUSED_MESSAGE,
+              retryable: false,
+            });
+            await invalidateAfterChange();
+            return;
+          }
           updateItem(item.id, {
             status: finalSession.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
             progress: 99,
@@ -1200,7 +1228,14 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                 ? "Full-file SHA-256 verification failed. The uploaded object was rejected and scheduled for cleanup."
                 : finalSession.errorCode === "MALWARE_DETECTED"
                   ? "Malware detected. The upload was quarantined, rejected, and scheduled for permanent removal."
-                  : `Upload ended with status: ${finalSession.sessionState}.`,
+                  : finalSession.errorCode === "VERIFY_GET_ACCESS_DENIED"
+                    ? "Storage denied reading the uploaded file for verification (check bucket permissions or daily Backblaze B2 download bandwidth cap)."
+                    : finalSession.errorCode === "STORAGE_CAP_EXCEEDED" ||
+                        finalSession.errorCode === "VERIFY_GET_TRANSIENT_FAILURE"
+                      ? "Storage provider temporarily blocked reading the uploaded file (daily bandwidth/transaction cap or transient outage). Retry after reset (00:00 UTC)."
+                      : finalSession.errorCode
+                        ? `Upload failed (${finalSession.errorCode}).`
+                        : `Upload ended with status: ${finalSession.sessionState}.`,
             retryable: false,
           });
           await invalidateAfterChange();
@@ -1873,21 +1908,23 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       const existing = itemsRef.current.find((it) => it.serverUploadId === session.uploadId);
       if (existing) {
         pausedIdsRef.current.delete(existing.id);
+        const capPaused = isPausedForStorageCap(session.sessionState, session.errorCode);
         setItems((prev) =>
           prev.map((it) =>
             it.id === existing.id
               ? {
                   ...it,
-                  status: session.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
+                  status: capPaused ? "paused" : session.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
                   progress: 99,
-                  errorMessage: undefined,
-                  errorCode: undefined,
+                  errorMessage: capPaused ? STORAGE_CAP_PAUSED_MESSAGE : undefined,
+                  errorCode: capPaused ? "STORAGE_CAP_EXCEEDED" : undefined,
                 }
               : it
           )
         );
       } else {
         // Server already holds all uploaded chunks; no file bytes required to poll verification/scanning.
+        const capPausedInitial = isPausedForStorageCap(session.sessionState, session.errorCode);
         const placeholderFile = new File([], session.filename);
         const itemId = generateIdempotencyKey();
         const isShared = Boolean(session.shared);
@@ -1904,15 +1941,21 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           partSizeBytes: session.partSizeBytes,
           totalParts: session.totalParts,
           completedParts: session.totalParts,
-          status: session.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
+          status: capPausedInitial ? "paused" : session.sessionState === "PENDING_SCAN" ? "scanning" : "verifying",
           progress: 99,
           uploadedBytes: session.expectedSizeBytes,
           speedBytesPerSec: null,
           etaSeconds: null,
+          errorCode: capPausedInitial ? "STORAGE_CAP_EXCEEDED" : undefined,
+          errorMessage: capPausedInitial ? STORAGE_CAP_PAUSED_MESSAGE : undefined,
           retryable: false,
         };
         setItems((prev) => [newItem, ...prev]);
         setDrawerOpen(true);
+
+        if (capPausedInitial) {
+          return;
+        }
 
         const controller = new AbortController();
         controllersRef.current.set(itemId, controller);
@@ -1927,6 +1970,20 @@ export function UploadProvider({ children }: { children: ReactNode }) {
               ? await verifyMultipartSession(session.uploadId, isShared)
               : await getMultipartSession(session.uploadId, isShared);
             curState = latest.sessionState;
+            if (isPausedForStorageCap(curState, latest.errorCode)) {
+              updateItem(itemId, {
+                status: "paused",
+                progress: 99,
+                uploadedBytes: latest.expectedSizeBytes,
+                speedBytesPerSec: null,
+                etaSeconds: null,
+                errorCode: "STORAGE_CAP_EXCEEDED",
+                errorMessage: STORAGE_CAP_PAUSED_MESSAGE,
+                retryable: false,
+              });
+              await invalidateAfterChange();
+              return;
+            }
             updateItem(itemId, {
               status: curState === "PENDING_SCAN" ? "scanning" : "verifying",
               progress: 99,

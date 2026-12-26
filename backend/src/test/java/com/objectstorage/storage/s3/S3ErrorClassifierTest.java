@@ -47,6 +47,19 @@ class S3ErrorClassifierTest {
                 S3ErrorClassifier.classify(denied, S3ErrorClassifier.Operation.DELETE).outcome());
         assertFalse(S3ErrorClassifier.classify(denied, S3ErrorClassifier.Operation.DELETE).isQuotaReleaseSafe());
 
+        // Backblaze B2 daily download bandwidth / Class B cap returns HTTP 403 AccessDenied.
+        S3Exception b2Cap = (S3Exception) S3Exception.builder()
+                .statusCode(403)
+                .awsErrorDetails(AwsErrorDetails.builder()
+                        .errorCode("AccessDenied")
+                        .errorMessage("Cannot download file, download bandwidth or transaction (Class B) cap exceeded.")
+                        .build())
+                .build();
+        StorageResult<Void> capRes = S3ErrorClassifier.classify(b2Cap, S3ErrorClassifier.Operation.GET);
+        assertEquals(StorageOutcome.TRANSIENT_FAILURE, capRes.outcome());
+        assertEquals("STORAGE_CAP_EXCEEDED", capRes.providerErrorCode());
+        assertFalse(capRes.isQuotaReleaseSafe());
+
         S3Exception badDigest = (S3Exception) S3Exception.builder()
                 .statusCode(400)
                 .awsErrorDetails(AwsErrorDetails.builder().errorCode("BadDigest").build())

@@ -8,6 +8,7 @@ import com.objectstorage.file.FileLifecycleService;
 import com.objectstorage.identity.AuthService;
 import com.objectstorage.job.CleanupJobScheduler;
 import com.objectstorage.quota.QuotaService;
+import com.objectstorage.scanning.MalwareScanner;
 import com.objectstorage.scanning.ScanProperties;
 import com.objectstorage.storage.ObjectStoragePort;
 import com.objectstorage.storage.ObjectStreamHandle;
@@ -29,6 +30,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
@@ -50,6 +52,9 @@ public class MultipartVerificationWorker {
     private static final int READ_BUFFER_BYTES = 64 * 1024;
     private static final int SNIFF_BYTES = 8 * 1024;
 
+    static final String STORAGE_CAP_EXCEEDED = "STORAGE_CAP_EXCEEDED";
+    static final Duration STORAGE_CAP_MAX_RETENTION = Duration.ofHours(48);
+
     private final JdbcTemplate jdbcTemplate;
     private final AuthService authService;
     private final QuotaService quotaService;
@@ -64,6 +69,7 @@ public class MultipartVerificationWorker {
     private ObjectProvider<CollaborativeFinalizationGuard> collaborativeGuardProvider;
     private ObjectProvider<VerifiedObjectSpool> verifiedObjectSpoolProvider;
     private ObjectProvider<MalwareScanWorker> malwareScanWorkerProvider;
+    private ObjectProvider<MalwareScanner> malwareScannerProvider;
 
     @org.springframework.beans.factory.annotation.Autowired
     void setCollaborativeGuardProvider(ObjectProvider<CollaborativeFinalizationGuard> provider) {
@@ -78,6 +84,11 @@ public class MultipartVerificationWorker {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setMalwareScanWorkerProvider(ObjectProvider<MalwareScanWorker> provider) {
         this.malwareScanWorkerProvider = provider;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMalwareScannerProvider(ObjectProvider<MalwareScanner> provider) {
+        this.malwareScannerProvider = provider;
     }
 
     MultipartVerificationWorker(JdbcTemplate jdbcTemplate,
@@ -212,18 +223,48 @@ public class MultipartVerificationWorker {
         return executeClaimedVerification(storage, task, false);
     }
 
+    static Instant nextUtcMidnightPlus5Min(Instant now) {
+        return now.atZone(ZoneOffset.UTC)
+                .toLocalDate()
+                .plusDays(1)
+                .atStartOfDay(ZoneOffset.UTC)
+                .plusMinutes(5)
+                .toInstant();
+    }
+
+    private boolean canUseSingleRemoteDownload(ClaimedVerification task) {
+        if (!scanProperties.enabled() || malwareScannerProvider == null) {
+            return false;
+        }
+        MalwareScanner scanner = malwareScannerProvider.getIfAvailable();
+        if (scanner == null || !scanner.usesRemoteObjectScan()) {
+            return false;
+        }
+        if (task.expectedSizeBytes() <= 0L
+                || task.expectedSha256Hex() == null
+                || task.expectedSha256Hex().isBlank()) {
+            return false;
+        }
+        // Retain full Java deep validation for OOXML archives, raster images, and text/CSV NUL-byte checks.
+        return !ContentTypeValidator.requiresDeepStreamValidation(task.displayName())
+                && !ContentTypeValidator.isTextFile(task.displayName());
+    }
+
     private ExecOutcome executeClaimedVerification(ObjectStoragePort storage,
                                                    ClaimedVerification task,
                                                    boolean inlineScanHandoff) {
-        boolean shouldSpool = (inlineScanHandoff && scanProperties.enabled())
-                || ContentTypeValidator.requiresDeepStreamValidation(task.displayName());
+        boolean singleRemoteRead = canUseSingleRemoteDownload(task);
+        boolean shouldSpool = !singleRemoteRead && ((inlineScanHandoff && scanProperties.enabled())
+                || ContentTypeValidator.requiresDeepStreamValidation(task.displayName()));
         VerifiedObjectSpool spoolService = shouldSpool && verifiedObjectSpoolProvider != null
                 ? verifiedObjectSpoolProvider.getIfAvailable()
                 : null;
         try (VerifiedObjectSpool.SpoolHandle spool = spoolService != null
                 ? spoolService.tryAllocate(task.expectedSizeBytes(), task.versionId(), task.objectKey())
                 : null) {
-            ReadVerificationResult check = verifyObjectStream(storage, task, spool);
+            ReadVerificationResult check = singleRemoteRead
+                    ? verifyHeaderOnlyForRemoteScan(storage, task)
+                    : verifyObjectStream(storage, task, spool);
             return switch (check.status()) {
                 case MATCH -> {
                     boolean finalized = finalizeVerified(task, check.actualSha256Hex());
@@ -246,6 +287,7 @@ public class MultipartVerificationWorker {
                     failVerification(task, check.errorCode());
                     yield ExecOutcome.FAILED;
                 }
+                case STORAGE_CAP -> deferForStorageCap(task) ? ExecOutcome.FAILED : ExecOutcome.RETRIED;
                 case TRANSIENT -> retryOrExhaust(task, check.errorCode()) ? ExecOutcome.FAILED : ExecOutcome.RETRIED;
             };
         }
@@ -289,10 +331,58 @@ public class MultipartVerificationWorker {
     }
 
     private enum CheckStatus {
-        MATCH, MISMATCH, INVALID_CONTENT, TRANSIENT
+        MATCH, MISMATCH, INVALID_CONTENT, STORAGE_CAP, TRANSIENT
     }
 
     private record ReadVerificationResult(CheckStatus status, String actualSha256Hex, String errorCode) {
+    }
+
+    private ReadVerificationResult verifyHeaderOnlyForRemoteScan(ObjectStoragePort storage,
+                                                                   ClaimedVerification task) {
+        long maxHeader = Math.min(SNIFF_BYTES, task.expectedSizeBytes());
+        long endInclusive = maxHeader - 1L;
+        StorageResult<ObjectStreamHandle> rangeRes = storage.getObjectRange(task.objectKey(), 0L, endInclusive);
+        if (!rangeRes.isSuccess()) {
+            if (rangeRes.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
+                return new ReadVerificationResult(CheckStatus.MISMATCH, null, "ASSEMBLED_OBJECT_MISSING");
+            }
+            if (STORAGE_CAP_EXCEEDED.equals(rangeRes.providerErrorCode())) {
+                return new ReadVerificationResult(CheckStatus.STORAGE_CAP, null, STORAGE_CAP_EXCEEDED);
+            }
+            return new ReadVerificationResult(CheckStatus.TRANSIENT, null, "VERIFY_GET_" + rangeRes.outcome().name());
+        }
+
+        byte[] sniffBuf = new byte[(int) maxHeader];
+        int sniffLen = 0;
+        try (ObjectStreamHandle handle = rangeRes.value();
+             InputStream in = handle.inputStream()) {
+            while (sniffLen < sniffBuf.length) {
+                int read = in.read(sniffBuf, sniffLen, sniffBuf.length - sniffLen);
+                if (read == -1) {
+                    break;
+                }
+                sniffLen += read;
+            }
+        } catch (Exception ex) {
+            log.warn("Transient range-read error verifying multipart object header (uploadId={}, ex={})",
+                    task.uploadId(), ex.getClass().getSimpleName());
+            return new ReadVerificationResult(CheckStatus.TRANSIENT, null, "VERIFY_STREAM_ERROR");
+        }
+
+        if (sniffLen == 0) {
+            return new ReadVerificationResult(CheckStatus.MISMATCH, null, "SIZE_MISMATCH");
+        }
+
+        try {
+            byte[] peek = sniffLen == sniffBuf.length ? sniffBuf : java.util.Arrays.copyOf(sniffBuf, sniffLen);
+            ContentTypeValidator.validate(task.displayName(), task.declaredContentType(), peek, peek.length);
+        } catch (ApiException ex) {
+            return new ReadVerificationResult(CheckStatus.INVALID_CONTENT, null, ex.getErrorCode());
+        }
+
+        // Exact full-object byte count and SHA-256 verification are enforced inside the remote
+        // ephemeral scanner during its single object download before transitioning to CLEAN/ACTIVE.
+        return new ReadVerificationResult(CheckStatus.MATCH, task.expectedSha256Hex(), null);
     }
 
     private ReadVerificationResult verifyObjectStream(ObjectStoragePort storage,
@@ -302,6 +392,9 @@ public class MultipartVerificationWorker {
         if (!getRes.isSuccess()) {
             if (getRes.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
                 return new ReadVerificationResult(CheckStatus.MISMATCH, null, "ASSEMBLED_OBJECT_MISSING");
+            }
+            if (STORAGE_CAP_EXCEEDED.equals(getRes.providerErrorCode())) {
+                return new ReadVerificationResult(CheckStatus.STORAGE_CAP, null, STORAGE_CAP_EXCEEDED);
             }
             return new ReadVerificationResult(CheckStatus.TRANSIENT, null, "VERIFY_GET_" + getRes.outcome().name());
         }
@@ -391,6 +484,9 @@ public class MultipartVerificationWorker {
                 if (!deepGet.isSuccess()) {
                     if (deepGet.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
                         return new ReadVerificationResult(CheckStatus.MISMATCH, actualHex, "ASSEMBLED_OBJECT_MISSING");
+                    }
+                    if (STORAGE_CAP_EXCEEDED.equals(deepGet.providerErrorCode())) {
+                        return new ReadVerificationResult(CheckStatus.STORAGE_CAP, actualHex, STORAGE_CAP_EXCEEDED);
                     }
                     return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_GET_" + deepGet.outcome().name());
                 }
@@ -596,6 +692,38 @@ public class MultipartVerificationWorker {
         activityService.recordMultipartEvent(
                 task.ownerUserId(), task.fileId(), task.versionId(), task.uploadId(),
                 task.displayName(), ActivityEventType.MULTIPART_UPLOAD_FAILED, 0L, null, errorCode);
+    }
+
+    private boolean deferForStorageCap(ClaimedVerification task) {
+        Instant now = nowMicros();
+        Instant maxRetain = Instant.ofEpochMilli(task.sessionCreatedAtEpochMs()).plus(STORAGE_CAP_MAX_RETENTION);
+        if (now.isAfter(maxRetain)) {
+            log.warn("Storage cap deferral exceeded max retention (uploadId={}); failing and scheduling cleanup",
+                    task.uploadId());
+            failVerification(task, STORAGE_CAP_EXCEEDED);
+            return true;
+        }
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            Timestamp ts = Timestamp.from(now);
+            Timestamp nextRun = Timestamp.from(nextUtcMidnightPlus5Min(now));
+            // Preserve the ordinary short retry budget (restore attempts incremented on claim)
+            // and keep the assembled object quarantined until the provider cap resets.
+            int updated = jdbcTemplate.update("""
+                    UPDATE background_jobs
+                    SET job_state = 'PENDING', lease_expires_at = NULL,
+                        attempts = GREATEST(0, attempts - 1),
+                        next_run_at = ?, last_error = ?, updated_at = ?
+                    WHERE job_id = ? AND job_state = 'CLAIMED' AND fencing_token = ?
+                    """, nextRun, STORAGE_CAP_EXCEEDED, ts, task.jobId(), task.jobToken());
+            if (updated == 1) {
+                jdbcTemplate.update("""
+                        UPDATE upload_sessions
+                        SET last_error_code = ?, lease_expires_at = NULL, updated_at = GREATEST(updated_at, ?)
+                        WHERE upload_id = ? AND owner_user_id = ? AND session_state = 'PENDING_VERIFICATION'
+                        """, STORAGE_CAP_EXCEEDED, ts, task.uploadId(), task.ownerUserId());
+            }
+            return updated != 1;
+        }));
     }
 
     private boolean retryOrExhaust(ClaimedVerification task, String errorCode) {

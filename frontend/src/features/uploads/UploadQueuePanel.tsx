@@ -347,6 +347,9 @@ export function UploadQueuePanel() {
                   const skipped = grp.skippedCount + gItems.filter((it) => it.status === "skipped").length;
                   const verifying = gItems.filter((it) => it.status === "verifying").length;
                   const scanning = gItems.filter((it) => it.status === "scanning").length;
+                  const pausedCap = gItems.filter(
+                    (it) => it.status === "paused" && it.errorCode === "STORAGE_CAP_EXCEEDED"
+                  ).length;
                   const uploading = gItems.filter((it) =>
                     ["hashing", "uploading", "reconnecting", "confirming"].includes(it.status)
                   ).length;
@@ -359,7 +362,7 @@ export function UploadQueuePanel() {
                         : acc + Math.min(Math.max(0, it.uploadedBytes), Math.max(0, it.file.size)),
                     0
                   );
-                  const hasPendingSecurity = verifying > 0 || scanning > 0;
+                  const hasPendingSecurity = verifying > 0 || scanning > 0 || pausedCap > 0;
                   const rawPct = totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : (completed > 0 || grp.emptyFoldersCount > 0 ? 100 : 0);
                   // Never report 100% completed while verification or required malware scanning remains pending!
                   const pct = hasPendingSecurity ? Math.min(99, rawPct) : Math.min(100, rawPct);
@@ -399,13 +402,15 @@ export function UploadQueuePanel() {
                                     ? "outline"
                                     : grp.needsReselection && gItems.length === 0
                                       ? "warning"
-                                      : failed > 0 && !groupActive
-                                        ? "destructive"
-                                        : scanning > 0
-                                          ? "warning"
-                                          : groupActive
-                                            ? "secondary"
-                                            : "success"
+                                      : pausedCap > 0 && !groupActive
+                                        ? "warning"
+                                        : failed > 0 && !groupActive
+                                          ? "destructive"
+                                          : scanning > 0
+                                            ? "warning"
+                                            : groupActive
+                                              ? "secondary"
+                                              : "success"
                                 }
                                 className="text-[10px] py-0 shrink-0"
                               >
@@ -419,11 +424,13 @@ export function UploadQueuePanel() {
                                         ? "Scanning"
                                         : verifying > 0
                                           ? "Verifying"
-                                          : groupActive
-                                            ? `${pct}%`
-                                            : failed > 0
-                                              ? `${failed} failed`
-                                              : "Completed"}
+                                          : pausedCap > 0 && !groupActive
+                                            ? "Paused (provider limit)"
+                                            : groupActive
+                                              ? `${pct}%`
+                                              : failed > 0
+                                                ? `${failed} failed`
+                                                : "Completed"}
                               </Badge>
                             </div>
                             <p className="text-[11px] text-muted-foreground truncate">
@@ -445,6 +452,7 @@ export function UploadQueuePanel() {
                                 uploading > 0 ? `${uploading} uploading` : "",
                                 verifying > 0 ? `${verifying} verifying` : "",
                                 scanning > 0 ? `${scanning} scanning` : "",
+                                pausedCap > 0 ? `${pausedCap} paused` : "",
                                 failed > 0 ? `${failed} failed` : "",
                                 skipped > 0 ? `${skipped} skipped` : "",
                                 canceled > 0 ? `${canceled} cancelled` : "",
@@ -554,22 +562,49 @@ export function UploadQueuePanel() {
                           {gItems.slice(0, 60).map((it) => {
                             const b = statusBadge(it.status);
                             return (
-                              <li key={it.id} className="flex items-center justify-between gap-2 py-1">
-                                <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground">
-                                  {it.relativePath ?? it.file.name}
-                                </span>
-                                <Badge variant={b.variant} className="text-[9px] py-0 shrink-0">
-                                  {b.label}
-                                </Badge>
-                                {(it.status === "queued" || it.status === "uploading") && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Cancel ${it.file.name}`}
-                                    onClick={() => cancelUpload(it.id)}
-                                    className="text-muted-foreground hover:text-destructive cursor-pointer"
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
+                              <li key={it.id} className="py-1 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground">
+                                    {it.relativePath ?? it.file.name}
+                                  </span>
+                                  <Badge variant={b.variant} className="text-[9px] py-0 shrink-0">
+                                    {b.label}
+                                  </Badge>
+                                  {(it.status === "failed" || it.status === "canceled") && it.retryable && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Retry ${it.file.name}`}
+                                      title="Retry file"
+                                      onClick={() => retryUpload(it.id)}
+                                      className="text-primary hover:text-primary/80 cursor-pointer"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {(it.status === "queued" || it.status === "uploading") && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Cancel ${it.file.name}`}
+                                      onClick={() => cancelUpload(it.id)}
+                                      className="text-muted-foreground hover:text-destructive cursor-pointer"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                                {(it.status === "failed" || it.status === "canceled" || it.status === "skipped") &&
+                                  (it.errorMessage || it.errorCode) && (
+                                    <p className="text-[10px] leading-snug text-destructive break-words">
+                                      {it.errorMessage ?? `Failed (${it.errorCode})`}
+                                      {it.errorCode && !it.errorMessage?.includes(it.errorCode)
+                                        ? ` [${it.errorCode}]`
+                                        : ""}
+                                    </p>
+                                  )}
+                                {it.status === "paused" && it.errorMessage && (
+                                  <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400 break-words">
+                                    {it.errorMessage}
+                                  </p>
                                 )}
                               </li>
                             );
@@ -630,8 +665,10 @@ export function UploadQueuePanel() {
                             `${formatBytes(item.file.size)} · ${item.replayed ? "Already saved" : "Verified & saved"}`}
                           {(item.status === "failed" || item.status === "canceled") &&
                             (item.errorMessage ?? "Upload stopped")}
+                          {item.status === "paused" && item.errorCode === "STORAGE_CAP_EXCEEDED" &&
+                            (item.errorMessage ?? "Upload received. Verification is temporarily paused due to a storage provider limit. We'll retry automatically.")}
                           {(item.status === "uploading" ||
-                            item.status === "paused" ||
+                            (item.status === "paused" && item.errorCode !== "STORAGE_CAP_EXCEEDED") ||
                             item.status === "reconnecting" ||
                             item.status === "queued") && (
                             <>
@@ -666,7 +703,9 @@ export function UploadQueuePanel() {
                             <Pause className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        {item.mode === "MULTIPART" && item.status === "paused" && (
+                        {item.mode === "MULTIPART" &&
+                          item.status === "paused" &&
+                          item.errorCode !== "STORAGE_CAP_EXCEEDED" && (
                           <Button
                             type="button"
                             variant="ghost"
@@ -767,10 +806,14 @@ export function UploadQueuePanel() {
                   s.expectedSizeBytes > 0
                     ? Math.round((s.verifiedBytes / s.expectedSizeBytes) * 100)
                     : 0;
+                const isCapPaused =
+                  (s.sessionState === "PENDING_VERIFICATION" || s.sessionState === "PENDING_SCAN") &&
+                  s.errorCode === "STORAGE_CAP_EXCEEDED";
                 const isServerProcessing =
-                  s.sessionState === "PENDING_VERIFICATION" ||
-                  s.sessionState === "COMPLETING" ||
-                  s.sessionState === "PENDING_SCAN";
+                  !isCapPaused &&
+                  (s.sessionState === "PENDING_VERIFICATION" ||
+                    s.sessionState === "COMPLETING" ||
+                    s.sessionState === "PENDING_SCAN");
                 const canReselect = s.sessionState === "UPLOADING";
                 return (
                   <li key={s.uploadId} className="px-4 py-3 space-y-2">
@@ -790,18 +833,31 @@ export function UploadQueuePanel() {
                         </p>
                       </div>
                       <Badge
-                        variant={isServerProcessing ? "secondary" : "warning"}
+                        variant={isCapPaused ? "warning" : isServerProcessing ? "secondary" : "warning"}
                         className="text-[10px] py-0 shrink-0"
                       >
-                        {s.sessionState === "PENDING_SCAN"
-                          ? "Scanning"
-                          : isServerProcessing
-                            ? "Verifying"
-                            : s.sessionState}
+                        {isCapPaused
+                          ? "Paused (provider limit)"
+                          : s.sessionState === "PENDING_SCAN"
+                            ? "Scanning"
+                            : isServerProcessing
+                              ? "Verifying"
+                              : s.sessionState}
                       </Badge>
                     </div>
 
-                    <Progress value={isServerProcessing ? 99 : pct} className="h-1.5" label={`Saved progress for ${s.filename}`} />
+                    <Progress
+                      value={isCapPaused || isServerProcessing ? 99 : pct}
+                      className="h-1.5"
+                      indicatorClassName={isCapPaused ? "bg-amber-500" : undefined}
+                      label={`Saved progress for ${s.filename}`}
+                    />
+
+                    {isCapPaused && (
+                      <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-snug text-foreground">
+                        Upload received. Verification is temporarily paused due to a storage provider limit. We&apos;ll retry automatically.
+                      </p>
+                    )}
 
                     <div className="flex items-center gap-2 pt-0.5">
                       {canReselect && (
