@@ -94,7 +94,8 @@ import static org.mockito.Mockito.when;
         "malware.scan.enabled=true",
         "malware.scan.worker-enabled=false",
         "malware.scan.max-attempts=3",
-        "malware.scan.base-backoff-seconds=1"
+        "malware.scan.base-backoff-seconds=1",
+        "app.maintenance.cron-secret=phase264-test-cron-secret"
 })
 class Phase263SingleReadAndCapRecoveryTest {
 
@@ -440,6 +441,132 @@ class Phase263SingleReadAndCapRecoveryTest {
                 "SELECT reserved_bytes FROM storage_quotas WHERE user_id = ?", Long.class, user.userId));
         assertEquals(0L, jdbcTemplate.queryForObject(
                 "SELECT pending_cleanup_bytes FROM storage_quotas WHERE user_id = ?", Long.class, user.userId));
+    }
+
+    @Test
+    void pausedCapUploadSurvivesPast24hAndLogoutAndRecoversViaMaintenanceCronEndpoint() throws Exception {
+        var user = seedAndLogin("p264-cron-" + shortId() + "@obstrix.test");
+        byte[] mp4 = minimalMp4Bytes(16 * 1024);
+        var up = uploadMultipartAndComplete(user, "cron-recover.mp4", "video/mp4", mp4);
+
+        // Defer due to storage cap.
+        doReturn(StorageResult.failure(
+                StorageOutcome.TRANSIENT_FAILURE, 403, "STORAGE_CAP_EXCEEDED",
+                "Storage provider daily download bandwidth or transaction cap exceeded"))
+                .when(objectStoragePort).getObjectRange(anyString(), anyLong(), anyLong());
+        assertTrue(verificationWorker.verifySingleUpload(up.uploadId));
+
+        // Simulate > 24h elapsed since session creation (within 48h retention window).
+        jdbcTemplate.update(
+                "UPDATE upload_sessions SET created_at = ?, last_activity_at = ?, expires_at = ? WHERE upload_id = ?",
+                Timestamp.from(Instant.now().minus(Duration.ofHours(26))),
+                Timestamp.from(Instant.now().minus(Duration.ofHours(26))),
+                Timestamp.from(Instant.now().minus(Duration.ofHours(2))),
+                up.uploadId);
+
+        // Daily maintenance expiry sweep MUST NOT expire PENDING_VERIFICATION paused uploads.
+        var expiry = maintenanceService.runAll().multipartExpiry();
+        assertEquals(0, expiry.expiredTransitioned(), "Paused PENDING_VERIFICATION upload must not be expired");
+
+        // Logout & fresh login (simulates browser closure, logout, and backend restart).
+        HttpResponse<String> logoutRes = user.client.send(
+                HttpRequest.newBuilder(uri("/api/v1/auth/logout"))
+                        .header("X-XSRF-TOKEN", user.csrf)
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertTrue(logoutRes.statusCode() == 200 || logoutRes.statusCode() == 204);
+
+        HttpClient freshClient = HttpClient.newBuilder()
+                .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+        String freshCsrf = fetchCsrf(freshClient);
+        HttpResponse<String> loginRes = freshClient.send(
+                HttpRequest.newBuilder(uri("/api/v1/auth/login"))
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .header("X-XSRF-TOKEN", freshCsrf)
+                        .POST(HttpRequest.BodyPublishers.ofString(
+                                objectMapper.writeValueAsString(Map.of("email", user.email, "password", USER_PASSWORD))))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, loginRes.statusCode());
+
+        // Still visible in GET /api/v1/uploads/multipart with STORAGE_CAP_EXCEEDED!
+        HttpResponse<String> listRes = freshClient.send(
+                HttpRequest.newBuilder(uri("/api/v1/uploads/multipart")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, listRes.statusCode());
+        var listJson = objectMapper.readTree(listRes.body());
+        boolean foundPaused = false;
+        for (var n : listJson) {
+            if (up.uploadId.toString().equals(n.get("uploadId").asString())
+                    && "PENDING_VERIFICATION".equals(n.get("sessionState").asString())
+                    && "STORAGE_CAP_EXCEEDED".equals(n.get("errorCode").asString())) {
+                foundPaused = true;
+            }
+        }
+        assertTrue(foundPaused, "Paused cap upload must remain visible past 24h and across logout: " + listRes.body());
+
+        // Unauthorized cron call rejected with 401.
+        HttpResponse<String> unauthCron = freshClient.send(
+                HttpRequest.newBuilder(uri("/api/internal/maintenance")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, unauthCron.statusCode());
+
+        // Provider cap resets -> authorized Vercel Cron GET /api/internal/maintenance recovers cleanly!
+        doAnswer(inv -> {
+            rangeGetCalls.incrementAndGet();
+            return inv.callRealMethod();
+        }).when(objectStoragePort).getObjectRange(anyString(), anyLong(), anyLong());
+        when(malwareScanner.scanObject(anyString(), anyLong(), anyString(), any()))
+                .thenReturn(ScanResult.clean("ClamAV 1.4.7/28222", Instant.now(), mp4.length, 4L));
+        jdbcTemplate.update(
+                "UPDATE background_jobs SET next_run_at = ? WHERE target_id = ? AND job_type = 'UPLOAD_VERIFICATION'",
+                Timestamp.from(Instant.now().minusSeconds(5)), up.uploadId);
+
+        HttpResponse<String> cronRes = freshClient.send(
+                HttpRequest.newBuilder(uri("/api/internal/maintenance"))
+                        .header("Authorization", "Bearer phase264-test-cron-secret")
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, cronRes.statusCode(), cronRes.body());
+        assertEquals("COMPLETED", jdbcTemplate.queryForObject(
+                "SELECT session_state FROM upload_sessions WHERE upload_id = ?", String.class, up.uploadId));
+        assertEquals("ACTIVE", jdbcTemplate.queryForObject(
+                "SELECT file_state FROM files WHERE file_id = ?", String.class, up.fileId));
+        assertEquals("CLEAN", jdbcTemplate.queryForObject(
+                "SELECT scan_status FROM file_versions WHERE version_id = ?", String.class, up.versionId));
+    }
+
+    @Test
+    void folderPropertiesReturns200ForOwnerAnd404ForNonexistentDeletedAndUnauthorizedFolders() throws Exception {
+        var owner = seedAndLogin("p264-own-" + shortId() + "@obstrix.test");
+        var other = seedAndLogin("p264-oth-" + shortId() + "@obstrix.test");
+
+        // Create folder
+        HttpResponse<String> createRes = postJson(owner, "/api/v1/folders", Map.of("name", "Alpha"));
+        assertEquals(201, createRes.statusCode(), createRes.body());
+        var created = objectMapper.readTree(createRes.body());
+        UUID folderId = UUID.fromString(created.get("folderId").asString());
+        long lockVer = created.get("lockVersion").asLong();
+
+        // Owner active folder -> 200
+        assertEquals(200, get(owner, "/api/v1/folders/" + folderId + "/properties").statusCode());
+        // Other user -> 404 (no existence leak)
+        assertEquals(404, get(other, "/api/v1/folders/" + folderId + "/properties").statusCode());
+        // Nonexistent folder -> 404
+        assertEquals(404, get(owner, "/api/v1/folders/" + UUID.randomUUID() + "/properties").statusCode());
+
+        // Soft-delete folder -> 404
+        HttpResponse<String> delRes = owner.client.send(
+                HttpRequest.newBuilder(uri("/api/v1/folders/" + folderId))
+                        .header("X-XSRF-TOKEN", owner.csrf)
+                        .header("If-Match", "\"v" + lockVer + "\"")
+                        .DELETE()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(204, delRes.statusCode(), delRes.body());
+        assertEquals(404, get(owner, "/api/v1/folders/" + folderId + "/properties").statusCode());
     }
 
     // --- Helpers ---

@@ -462,14 +462,30 @@ export function FilesPage() {
 
   const handleDeleteFolder = async () => {
     if (!deleteFolderTarget) return;
+    const deletedId = deleteFolderTarget.id;
+    const deletedName = deleteFolderTarget.displayName;
     setDeleteFolderBusy(true);
     try {
-      await softDeleteFolder(deleteFolderTarget.id, `"v${deleteFolderTarget.lockVersion}"`);
-      toast.success(`Moved folder "${deleteFolderTarget.displayName}" to Recycle Bin`);
+      await softDeleteFolder(deletedId, `"v${deleteFolderTarget.lockVersion}"`);
+      // Cancel & evict the deleted folder's properties query BEFORE refreshDirectory()
+      // invalidates FOLDERS_QUERY_KEY; otherwise React's batched unmount leaves the
+      // DeleteFolderDialog observer active and triggers a spurious 404 refetch.
+      await queryClient.cancelQueries({ queryKey: [...FOLDERS_QUERY_KEY, "properties", deletedId] });
+      queryClient.removeQueries({ queryKey: [...FOLDERS_QUERY_KEY, "properties", deletedId] });
+      if (propsFolderId === deletedId) setPropsFolderId(null);
+      toast.success(`Moved folder "${deletedName}" to Recycle Bin`);
       setDeleteFolderTarget(null);
       await refreshDirectory();
     } catch (err) {
-      toast.error(toApiClientError(err).message);
+      const apiErr = toApiClientError(err);
+      toast.error(apiErr.message);
+      if (apiErr.status === 404) {
+        await queryClient.cancelQueries({ queryKey: [...FOLDERS_QUERY_KEY, "properties", deletedId] });
+        queryClient.removeQueries({ queryKey: [...FOLDERS_QUERY_KEY, "properties", deletedId] });
+        if (propsFolderId === deletedId) setPropsFolderId(null);
+        setDeleteFolderTarget(null);
+        await refreshDirectory();
+      }
     } finally {
       setDeleteFolderBusy(false);
     }

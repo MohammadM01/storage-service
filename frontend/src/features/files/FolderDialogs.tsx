@@ -172,6 +172,7 @@ export function FolderPropertiesDialog({
     queryFn: () => fetchFolderProperties(folderId!),
     enabled: open && Boolean(folderId),
     staleTime: 10_000,
+    refetchOnReconnect: false,
   });
 
   return (
@@ -243,8 +244,9 @@ export function DeleteFolderDialog({
   const { data } = useQuery({
     queryKey: [...FOLDERS_QUERY_KEY, "properties", folderId],
     queryFn: () => fetchFolderProperties(folderId!),
-    enabled: open && Boolean(folderId),
-    staleTime: 10_000,
+    enabled: open && Boolean(folderId) && !busy,
+    staleTime: 30_000,
+    refetchOnReconnect: false,
   });
 
   return (

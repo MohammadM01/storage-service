@@ -526,7 +526,7 @@ public class MultipartUploadService {
                   AND us.collaborative_upload = FALSE
                   AND us.upload_mode = 'MULTIPART'
                   AND us.session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
-                  AND us.expires_at > ?
+                  AND (us.expires_at > ? OR us.session_state IN ('PENDING_VERIFICATION', 'PENDING_SCAN'))
                 GROUP BY us.upload_id
                 ORDER BY us.last_activity_at DESC, us.upload_id ASC
                 LIMIT 20
@@ -575,7 +575,7 @@ public class MultipartUploadService {
                   AND us.collaborative_upload = TRUE
                   AND us.upload_mode = 'MULTIPART'
                   AND us.session_state IN ('INITIATING', 'UPLOADING', 'COMPLETING', 'PENDING_VERIFICATION', 'PENDING_SCAN')
-                  AND us.expires_at > ?
+                  AND (us.expires_at > ? OR us.session_state IN ('PENDING_VERIFICATION', 'PENDING_SCAN'))
                 GROUP BY us.upload_id
                 ORDER BY us.last_activity_at DESC, us.upload_id ASC
                 LIMIT 20

@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, BrowserRouter } from "react-router-dom";
 import { IS_STANDALONE_DEMO } from "@/lib/runtimeMode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toApiClientError } from "@/lib/errors";
 import { Toaster } from "sonner";
 import { DocumentTitleManager } from "@/components/DocumentTitleManager";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -123,7 +124,13 @@ function AuthFallback() {
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      retry: (failureCount, error) => {
+        const status = toApiClientError(error).status;
+        if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
+          return false;
+        }
+        return failureCount < 1;
+      },
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,
       staleTime: 30_000,
