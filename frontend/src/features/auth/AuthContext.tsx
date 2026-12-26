@@ -10,6 +10,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useLocation } from "react-router-dom";
+import { IS_STANDALONE_DEMO } from "@/lib/runtimeMode";
 import { clearCsrfToken, refreshCsrfToken, setUnauthorizedHandler } from "@/api/client";
 import { resetPrefetchCache } from "@/lib/prefetch";
 import { clearAllAccountSearchState } from "@/features/search/searchHistory";
@@ -43,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const isGuestRoute =
+    IS_STANDALONE_DEMO ||
     location.pathname === "/demo" ||
     location.pathname.startsWith("/demo/") ||
     location.pathname.startsWith("/s/");

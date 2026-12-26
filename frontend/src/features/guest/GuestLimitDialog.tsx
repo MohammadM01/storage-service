@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatGuestBytes, GUEST_QUOTA_BYTES } from "./guestDb";
+import { IS_STANDALONE_DEMO } from "@/lib/runtimeMode";
 
 interface GuestLimitDialogProps {
   open: boolean;
@@ -29,14 +30,16 @@ export function GuestLimitDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10">
-            <HardDrive className="h-6 w-6 text-amber-400" />
+          <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-brand-coral/30 bg-brand-coral/10">
+            <HardDrive className="h-6 w-6 text-brand-coral-deep" />
           </div>
           <DialogTitle className="text-center">
             You&apos;ve reached your demo storage limit.
           </DialogTitle>
           <DialogDescription className="text-center">
-            Create an account to request more storage and access your files across devices.
+            {IS_STANDALONE_DEMO
+              ? "Delete or clear existing demo files to free up space in this browser-local demo."
+              : "Create an account to request more storage and access your files across devices."}
           </DialogDescription>
         </DialogHeader>
 
@@ -64,20 +67,28 @@ export function GuestLimitDialog({
         </div>
 
         <DialogFooter className="flex-col gap-2 sm:flex-col">
-          <Button className="w-full" asChild>
-            <Link to="/register">
-              <UserPlus className="mr-1.5 h-4 w-4" />
-              Create account
-            </Link>
-          </Button>
-          <div className="flex w-full gap-2">
-            <Button variant="outline" className="flex-1" asChild>
-              <Link to="/login">Sign in</Link>
-            </Button>
-            <Button variant="ghost" className="flex-1" onClick={() => onOpenChange(false)}>
+          {IS_STANDALONE_DEMO ? (
+            <Button className="w-full" onClick={() => onOpenChange(false)}>
               Manage demo files
             </Button>
-          </div>
+          ) : (
+            <>
+              <Button className="w-full" asChild>
+                <Link to="/register">
+                  <UserPlus className="mr-1.5 h-4 w-4" />
+                  Create account
+                </Link>
+              </Button>
+              <div className="flex w-full gap-2">
+                <Button variant="outline" className="flex-1" asChild>
+                  <Link to="/login">Sign in</Link>
+                </Button>
+                <Button variant="ghost" className="flex-1" onClick={() => onOpenChange(false)}>
+                  Manage demo files
+                </Button>
+              </div>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

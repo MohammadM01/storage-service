@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, BrowserRouter } from "react-router-dom";
+import { IS_STANDALONE_DEMO } from "@/lib/runtimeMode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { DocumentTitleManager } from "@/components/DocumentTitleManager";
@@ -165,6 +166,28 @@ export default function App() {
             <AuthProvider>
               <ScopedUploadProvider>
                 <Routes>
+                  {IS_STANDALONE_DEMO ? (
+                    <>
+                      <Route
+                        path="/demo"
+                        element={
+                          <Suspense fallback={<ShellFallback />}>
+                            <GuestWorkspacePage />
+                          </Suspense>
+                        }
+                      />
+                      <Route
+                        path="/demo/*"
+                        element={
+                          <Suspense fallback={<ShellFallback />}>
+                            <GuestWorkspacePage />
+                          </Suspense>
+                        }
+                      />
+                      <Route path="*" element={<Navigate to="/demo" replace />} />
+                    </>
+                  ) : (
+                    <>
                   <Route path="/login" element={<LoginPage />} />
                   <Route
                     path="/s/:token"
@@ -436,6 +459,8 @@ export default function App() {
                       </Suspense>
                     }
                   />
+                    </>
+                  )}
                 </Routes>
                 <DocumentTitleManager />
                 <ThemedToaster />

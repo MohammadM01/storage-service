@@ -1,5 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
-import { type ApiClientError, toApiClientError } from "@/lib/errors";
+import { ApiClientError, toApiClientError } from "@/lib/errors";
 
 const MUTATING_METHODS = new Set(["post", "put", "patch", "delete"]);
 
@@ -47,6 +47,19 @@ export async function refreshCsrfToken(): Promise<string> {
       }>("/api/v1/auth/csrf", {
         headers: { "Cache-Control": "no-store" },
       });
+      if (
+        typeof response.data !== "object" ||
+        response.data === null ||
+        typeof response.data.token !== "string" ||
+        response.data.token.length === 0
+      ) {
+        throw new ApiClientError({
+          status: 0,
+          errorCode: "BACKEND_UNAVAILABLE",
+          title: "Backend Unavailable",
+          message: "The OBSTRIX backend API is not connected in this standalone deployment.",
+        });
+      }
       csrfHeaderName = response.data.headerName || "X-XSRF-TOKEN";
       csrfToken = response.data.token;
       return csrfToken;

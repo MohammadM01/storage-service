@@ -1,4 +1,5 @@
 import { apiClient } from "@/api/client";
+import { ApiClientError } from "@/lib/errors";
 import type {
   ActiveSessionsResponse,
   AuthUser,
@@ -17,8 +18,29 @@ import type {
   ResendEmailResponse,
 } from "./types";
 
+function backendUnavailableError(): ApiClientError {
+  return new ApiClientError({
+    status: 0,
+    errorCode: "BACKEND_UNAVAILABLE",
+    title: "Backend Unavailable",
+    message:
+      "The OBSTRIX backend API is not connected in this standalone demo deployment. Try the local demo workspace instead.",
+  });
+}
+
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export async function fetchCurrentUser(): Promise<AuthUser> {
   const res = await apiClient.get<AuthUser>("/api/v1/auth/me");
+  if (
+    !isJsonRecord(res.data) ||
+    typeof res.data.userId !== "string" ||
+    typeof res.data.email !== "string"
+  ) {
+    throw backendUnavailableError();
+  }
   return res.data;
 }
 
@@ -26,6 +48,9 @@ export async function registerUser(input: RegisterInput): Promise<RegisterRespon
   const res = await apiClient.post<RegisterResponse>("/api/v1/auth/register", {
     email: input.email.trim(),
   });
+  if (!isJsonRecord(res.data) || typeof res.data.message !== "string") {
+    throw backendUnavailableError();
+  }
   return res.data;
 }
 
@@ -34,6 +59,9 @@ export async function loginUser(input: CredentialsInput): Promise<LoginResponse>
     email: input.email.trim(),
     password: input.password,
   });
+  if (!isJsonRecord(res.data) || (typeof res.data.userId !== "string" && !res.data.mfaRequired)) {
+    throw backendUnavailableError();
+  }
   return res.data;
 }
 
