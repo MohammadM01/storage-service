@@ -235,7 +235,9 @@ Get-Content -AsByteStream obstrix-pg-backup.dump |
 
 ## 10. Known Deployment Limitations
 
-- **Single-server scope:** `InMemoryRateLimiter` lives inside one JVM process; horizontal scaling requires a shared limiter.
+- **Distributed rate limiting:** Production uses `PostgresRateLimiter` (`RATE_LIMIT_STORE=postgres`); the in-memory limiter is retained only for isolated unit tests.
+- **ClamAV memory footprint:** `clamav/clamav:1.5.5-debian-unprivileged` uses ~991 MiB idle RAM (~1.5–1.9 GiB during FreshClam reload) and speaks raw TCP (`3310`) — always run it on a private internal Docker network alongside the backend, never on a 512 MB container or public port.
+- **TLS key permissions for unprivileged Nginx:** Nginx runs as UID `101`; ensure `privkey.pem` is readable by group `101` (`chgrp 101 privkey.pem && chmod 640 privkey.pem`) before mounting read-only into `/etc/nginx/certs/`.
 - **No built-in observability stack:** Logs go to stdout/stderr; wire centralized log shipping, disk-space alerts, and `FAILED` background-job monitoring before production.
 - **Manual TLS renewal:** Certificate issuance/renewal and Nginx reload (`nginx -s reload`) are outside Compose.
 - **Local HTTP tests ≠ production:** Loopback HTTP verification does not substitute for HTTPS, real DNS, external firewall rules, off-host backups, or load/soak testing.
@@ -248,4 +250,63 @@ Get-Content -AsByteStream obstrix-pg-backup.dump |
 - Only executes pending Flyway migrations when `-Apply` is passed; **never** runs `flyway clean`.
 - Invokes Spring Boot in migration-only mode (`--spring.main.web-application-type=none --spring.task.scheduling.enabled=false --app.migration-only=true` with all workers, session cleanup cron, and `ADMIN_BOOTSTRAP_EMAIL` disabled) so `ObjectStorageApplication.main` calls `SpringApplication.exit(ctx, () -> 0)` and terminates cleanly with exit code `0` on success or nonzero on failure instead of hanging on `@EnableScheduling` threads.
 - **Rollout status (`V1`–`V30` live on Neon):** `V30__add_editor_collaboration.sql` was applied and verified on Neon `obstrix` (PostgreSQL 18.7, `FLYWAY_TOTAL=30`, `SUCCESS=30`, `FAILED=0`, migration-only auto-exit `0` in `3.79s` Flyway time, `chk_resource_shares_permission` updated to `('VIEWER', 'DOWNLOADER', 'EDITOR')`, 8 attribution/session columns and 3 partial indexes confirmed). Cloud-hybrid backend (`:8081`) is running on `V30` with Hibernate `ddl-auto=validate`, health `UP`, and frontend proxy CSRF `200`. Live 4-user Neon + private Backblaze B2 + local ClamAV Playwright E2E passed `24/24` assertions (`E2E_EXIT=0`, `PAGE_ERRORS=0`, `UNEXPECTED_CONSOLE_ERRORS=0`, `UNEXPECTED_HTTP_FAILURES=0`) with exact SHA-256 download match, exact quota accounting, and baseline restored (`USERS=1, ADMINS=1, FILES=2, FILE_VERSIONS=2, FOLDERS=0, ACTIVE_BYTES_SUM=181548369`).
-- **Scale-to-zero share cleanup:** Cloud profile sets `SHARE_REDEMPTION_CLEANUP_ENABLED=false` so scheduled hourly sweeps never block DB auto-suspend; `GET /api/internal/maintenance` executes bounded `FOR UPDATE SKIP LOCKED` cleanup (`SHARE_REDEMPTION_RETENTION_HOURS=168`, minimum floor `1h`, `SHARE_REDEMPTION_CLEANUP_BATCH_SIZE=500`, `SHARE_IDEMPOTENCY_REPLAY_WINDOW_MINUTES=5`).
+- **Scale-to-zero share & malware scan recovery:** Cloud profile sets `SHARE_REDEMPTION_CLEANUP_ENABLED=false` and `MALWARE_SCAN_WORKER_ENABLED=false` so scheduled sweeps never block DB auto-suspend; `GET /api/internal/maintenance` (`Authorization: Bearer <CRON_SECRET>`) executes bounded `FOR UPDATE SKIP LOCKED` recovery for both `UPLOAD_VERIFICATION`, `MALWARE_SCAN`, and `share_download_redemptions` (`SHARE_REDEMPTION_RETENTION_HOURS=168`, batch `500`).
+
+---
+
+## 12. External Cloud Production Deployment (`compose.prod.yaml` + `cloud,prod`)
+
+Use [compose.prod.yaml](../compose.prod.yaml) with `.env.prod` (copied from `.env.prod.example`) when deploying to a single US-East host (recommended: **4 GB RAM, 2 vCPU, 20–40 GB SSD**) backed by existing Neon PostgreSQL and private Backblaze B2:
+
+1. **Pre-deploy checklist:**
+   - Scope the B2 application key strictly to the single private bucket (least privilege).
+   - Use separate PostgreSQL runtime (least-privilege DML) and migration (DDL) roles.
+   - Generate fresh production `MFA_ENCRYPTION_KEY` (with safe backup — losing it locks out MFA users; preserve existing key if migrating accounts!), `RATE_LIMIT_HMAC_SECRET`, and `CRON_SECRET`.
+   - Configure real TLS SMTP (`SMTP_AUTH=true`, `SMTP_STARTTLS=true`, non-`.local` sender — never Mailpit `127.0.0.1:1025`).
+   - Set `SESSION_TRUSTED_PROXIES` strictly to the real proxy/bridge CIDR (never `*` or `0.0.0.0/0`).
+   - Ensure `privkey.pem` is group-readable by Nginx UID `101` (`chmod 640`).
+   - Run pending migrations separately with `migrate-cloud-db.ps1 -ExpectedDatabase obstrix -Apply` (never set `FLYWAY_ENABLED=true` at runtime in `prod`).
+2. **Startup validation:** `ProductionConfigurationValidator` (`@Profile("prod")`) fails closed on startup if any local/dev/insecure default is detected (skipped automatically when `--app.migration-only=true` except `DB_SSLMODE`).
+3. **Rollback & recovery:**
+   - **App rollback:** Re-deploy the previous backend/frontend image tag; schema migrations `V1–V30` are strictly additive/backward-compatible with rollback safety.
+   - **Database recovery:** Use Neon point-in-time branch restore prior to any future DDL migration (never run `flyway clean`).
+   - **MFA key rotation:** Add old key to `MFA_PREVIOUS_KEYS=oldId:oldBase64Key` before switching `MFA_ENCRYPTION_KEY_ID` + `MFA_ENCRYPTION_KEY`.
+   - **B2 orphaned uploads:** Expired multipart uploads and `PENDING_CLEANUP` objects are reclaimed idempotently by `MultipartExpiryWorker` + `ObjectCleanupWorker` (and `CloudMaintenanceService` when workers are disabled).
+
+---
+
+## 13. Vercel Hobby Compatibility & Standalone `/demo` Deployment
+
+### Full-Stack Vercel Hobby Feasibility: **BLOCKED** (₹0 / No Credit Card + Live ClamAV)
+
+`vercel.json` passes strict validation against `https://openapi.vercel.sh/vercel.json` (`jsonschema 4.26.0`, `0` errors). However, running the **full OBSTRIX stack with mandatory live ClamAV** on Vercel Hobby (`₹0`, no credit card) is **blocked** by platform architecture constraints:
+
+| Requirement | Vercel Hobby Reality | Status |
+| :--- | :--- | :--- |
+| Multi-service HTTP routing (`frontend` + `backend` container) | Supported (`services` + `runtime: "container"` + `rewrites`) | PASS |
+| Container resources & duration | Fixed `2 GB RAM / 1 vCPU`, `300s` max duration, scales to zero | PASS (API only) |
+| Private ClamAV sidecar + persistent `/var/lib/clamav` | **No persistent volumes**; `services.<name>.bindings` supports `"format": "url"` (HTTP/HTTPS only), not private raw TCP (`3310`); `clamav/clamav:1.5.5-debian-unprivileged` uses `~991 MiB` idle RAM (`~1.5–1.9 GiB` FreshClam reload peak) | **BLOCKED** |
+| Public/external ClamAV over TCP | Unsafe — `ClamAvTcpScanner` speaks raw unauthenticated TCP without TLS (never expose publicly, never send user files to third-party public scanners, never disable scanning) | **BLOCKED** |
+| Hobby Cron frequency | Once per day minimum (`0 3 * * *`) — transient outage recovery waits up to 24h without an always-on worker | LIMITED |
+| Monthly Hobby quotas | `360 GB-hours` provisioned memory, `4 CPU-hours` active CPU, `1,000,000` invocations, `100 GB` transfer; non-commercial use only | LIMITED |
+
+> **Full-stack deployment path:** Use `compose.prod.yaml` (Section 12) on a single **≥4 GB RAM, 2 vCPU US-East host** (near Neon `us-east-2` and B2 `us-east-005`) so `clamav` stays private on `obstrix_prod_internal` with persistent signatures and active workers.
+
+### Viable ₹0 / No-Credit-Card Option: Standalone `/demo` on Vercel Hobby
+
+The browser-local `/demo` workspace (`10 MB` IndexedDB, zero `/api/v1/` calls, zero database/B2/ClamAV dependency) deploys cleanly on Vercel Hobby with full functionality for portfolio visitors:
+
+1. **Project settings in Vercel Dashboard:**
+   - **Framework Preset:** `Vite`
+   - **Root Directory:** `frontend`
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+   - **Region:** `iad1` (Washington, D.C. — closest to Neon `us-east-2` if later paired with an external backend)
+   - **Config file:** Copy `frontend/vercel.demo.json` over `frontend/vercel.json` (or point the project config to it). It redirects `/` → `/demo`, rewrites SPA paths to `/index.html`, caches `/assets/*` as `immutable`, marks `/index.html` `no-store`, and applies strict least-privilege CSP (`connect-src 'self'`).
+   - **Environment variables:** None required for standalone `/demo`.
+2. **If deploying full-stack with an external private ClamAV + Neon + B2 later (root `vercel.json`):**
+   - **Root Directory:** `.` (repository root, using root `vercel.json` defining `frontend` and `backend` services).
+   - **Required env var names (never commit values):** `SPRING_PROFILES_ACTIVE=cloud,prod`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE=verify-full`, `FLYWAY_ENABLED=false`, `STORAGE_S3_ENABLED=true`, `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_CORS_ALLOWED_ORIGINS`, `APP_PUBLIC_BASE_URL`, `SESSION_COOKIE_SECURE=true`, `FORWARD_HEADERS_STRATEGY=framework`, `SESSION_TRUSTED_PROXIES`, `MFA_ENCRYPTION_KEY_ID`, `MFA_ENCRYPTION_KEY`, `RATE_LIMIT_STORE=postgres`, `RATE_LIMIT_HMAC_SECRET`, `CRON_SECRET` (min 32 chars — Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`), `EMAIL_FROM_ADDRESS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_AUTH=true`, `SMTP_STARTTLS=true`, `MALWARE_SCAN_ENABLED=true`, `CLAMAV_HOST`, `CLAMAV_PORT`.
+   - **Backblaze B2 CORS:** Add the Vercel production HTTPS origin (`https://<project>.vercel.app` or custom domain) with methods `GET, PUT, HEAD`, allowed headers `Content-Type, x-amz-checksum-sha256`, exposed header `ETag`, max age `300`.
+   - **SMTP:** Use a free TLS transactional SMTP relay (e.g., Resend/Brevo SMTP on port `587` with `SMTP_AUTH=true` and `SMTP_STARTTLS=true`; never Mailpit).
+   - **Verification & Rollback:** Confirm `/` loads `/demo` (or auth shell), zero console/CSP errors, security headers present via `curl -I`, and `GET /api/internal/maintenance` returns `401` without `CRON_SECRET`. Roll back via Vercel Deployments → **Promote to Production** on the previous immutable deployment.

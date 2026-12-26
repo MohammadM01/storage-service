@@ -9,11 +9,14 @@
     5. Refuses to run unless -Apply is explicitly supplied. NEVER runs Flyway clean or destructive resets.
 #>
 param(
-    [string]$EnvFile = "d:\projects\storage-service\.env.cloud",
+    [string]$EnvFile = "",
     [string]$ExpectedDatabase = "",
     [switch]$Apply
 )
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path ".env.cloud"
+}
 
 if (-not (Test-Path $EnvFile)) {
     Write-Error "Missing $EnvFile. Configure OBSTRIX cloud variables first."

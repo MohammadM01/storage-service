@@ -1,0 +1,43 @@
+# OBSTRIX strict production overlay profile.
+# Activate alongside cloud profile: SPRING_PROFILES_ACTIVE=cloud,prod
+# Layered over application-cloud.yml so local cloud-hybrid development remains unchanged.
+# ProductionConfigurationValidator rejects unsafe defaults on startup (except --app.migration-only=true).
+
+spring:
+  flyway:
+    enabled: false
+
+  mail:
+    host: ${SMTP_HOST:}
+    port: ${SMTP_PORT:587}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${SMTP_AUTH:true}
+          starttls:
+            enable: ${SMTP_STARTTLS:true}
+
+server:
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:framework}
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        secure: true
+        same-site: lax
+
+app:
+  demo:
+    enabled: false
+  registration:
+    approval-required: ${REGISTRATION_APPROVAL_REQUIRED:true}
+  rate-limit:
+    store: postgres
+
+malware:
+  scan:
+    enabled: true
+    host: ${CLAMAV_HOST:}
+    port: ${CLAMAV_PORT:3310}

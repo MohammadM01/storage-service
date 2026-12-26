@@ -452,12 +452,13 @@ public class CollaborativeWriteService {
             throw ex;
         }
         if (result.httpStatus() == 202) {
+            boolean verifiedInline = false;
             try {
-                verificationWorker.verifySingleUploadInlineIfEligible(uploadId, INLINE_VERIFY_MAX_BYTES);
+                verifiedInline = verificationWorker.verifySingleUploadInlineIfEligible(uploadId, INLINE_VERIFY_MAX_BYTES);
             } catch (RuntimeException ignored) {
                 // Durable background job will retry cleanly.
             }
-            if (ref.targetVersionId() != null) {
+            if (!verifiedInline && ref.targetVersionId() != null) {
                 try {
                     malwareScanWorker.scanSingleVersion(ref.targetVersionId());
                 } catch (RuntimeException ignored) {
@@ -471,11 +472,12 @@ public class CollaborativeWriteService {
 
     public MultipartSessionDto verify(UUID actorUserId, UUID uploadId) {
         SessionOwnershipRef ref = requireSessionForActorOrOwner(actorUserId, uploadId);
+        boolean verified = false;
         try {
-            verificationWorker.verifySingleUpload(uploadId);
+            verified = verificationWorker.verifySingleUpload(uploadId);
         } catch (RuntimeException ignored) {
         }
-        if (ref.targetVersionId() != null) {
+        if (!verified && ref.targetVersionId() != null) {
             try {
                 malwareScanWorker.scanSingleVersion(ref.targetVersionId());
             } catch (RuntimeException ignored) {

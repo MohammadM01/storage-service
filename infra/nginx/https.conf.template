@@ -45,7 +45,7 @@ server {
     # real_ip_recursive on;
 
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${S3_PUBLIC_ORIGIN}; media-src 'self' blob: ${S3_PUBLIC_ORIGIN}; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "no-referrer" always;
     add_header X-Frame-Options "DENY" always;
@@ -99,7 +99,26 @@ server {
         proxy_pass ${BACKEND_UPSTREAM};
     }
 
-    location ~ ^/api/v1/uploads/multipart/[^/]+/parts/[0-9]+$ {
+    location ~ ^/api/v1/shared-with-me/(folders/[^/]+/files|files/[^/]+/versions)$ {
+        client_max_body_size 102m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_hide_header X-Powered-By;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    location ~ ^/api/v1/(uploads|shared-with-me/uploads)/multipart/[^/]+/parts/[0-9]+$ {
         client_max_body_size 32m;
         proxy_request_buffering off;
         proxy_buffering off;
@@ -118,7 +137,7 @@ server {
         proxy_pass ${BACKEND_UPSTREAM};
     }
 
-    location ~ ^/api/v1/(files/[^/]+(/versions/[^/]+)?/content|public/shares/[^/]+)$ {
+    location ~ ^/api/v1/(files/[^/]+(/versions/[^/]+)?/(content|preview)|shared-with-me/files/[^/]+/(stream|preview)|public/shares/[^/]+)$ {
         proxy_buffering off;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -128,11 +147,18 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
         proxy_hide_header X-Powered-By;
         proxy_connect_timeout 10s;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
         proxy_pass ${BACKEND_UPSTREAM};
+    }
+
+    # Block internal cron maintenance endpoint on the public HTTPS edge.
+    location = /api/internal/maintenance {
+        return 403;
     }
 
     location /api/ {
@@ -155,7 +181,7 @@ server {
     location ^~ /assets/ {
         add_header Cache-Control "public, max-age=31536000, immutable" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${S3_PUBLIC_ORIGIN}; media-src 'self' blob: ${S3_PUBLIC_ORIGIN}; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;
@@ -166,7 +192,7 @@ server {
     location = /index.html {
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${S3_PUBLIC_ORIGIN}; media-src 'self' blob: ${S3_PUBLIC_ORIGIN}; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;
@@ -176,7 +202,7 @@ server {
     location / {
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${S3_PUBLIC_ORIGIN}; media-src 'self' blob: ${S3_PUBLIC_ORIGIN}; font-src 'self' data:; connect-src 'self' ${S3_PUBLIC_ORIGIN}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;

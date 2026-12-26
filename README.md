@@ -57,7 +57,7 @@ flowchart LR
     subgraph Internal["Private Docker Network (obstrix-dev / obstrix-deploy)"]
         Backend["Spring Boot 4 API (Java 21)\nModular Monolith + S3Presigner\n(:8081 dev / internal deploy)"]
         Workers["Durable Workers\nVerify · MalwareScan · Cleanup · Expiry"]
-        PG[("PostgreSQL 17.12\nFlyway V1–V20\n28 app + 2 session tables")]
+        PG[("PostgreSQL 17.12 / 18.7\nFlyway V1–V30\n39 app + 2 session tables")]
         S3[("SeaweedFS 4.58\nPrivate S3 Bucket\nUUID Object Keys")]
         ClamAV[("ClamAV 1.5.5\nclamd + FreshClam\nzINSTREAM :3310")]
     end

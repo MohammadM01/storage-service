@@ -62,10 +62,22 @@ public class MultipartVerificationWorker {
     private final TransactionTemplate tx;
     private final Clock clock;
     private ObjectProvider<CollaborativeFinalizationGuard> collaborativeGuardProvider;
+    private ObjectProvider<VerifiedObjectSpool> verifiedObjectSpoolProvider;
+    private ObjectProvider<MalwareScanWorker> malwareScanWorkerProvider;
 
     @org.springframework.beans.factory.annotation.Autowired
     void setCollaborativeGuardProvider(ObjectProvider<CollaborativeFinalizationGuard> provider) {
         this.collaborativeGuardProvider = provider;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setVerifiedObjectSpoolProvider(ObjectProvider<VerifiedObjectSpool> provider) {
+        this.verifiedObjectSpoolProvider = provider;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMalwareScanWorkerProvider(ObjectProvider<MalwareScanWorker> provider) {
+        this.malwareScanWorkerProvider = provider;
     }
 
     MultipartVerificationWorker(JdbcTemplate jdbcTemplate,
@@ -164,14 +176,7 @@ public class MultipartVerificationWorker {
      */
     public boolean verifySingleUploadInlineIfEligible(UUID uploadId, long maxInlineBytes) {
         Objects.requireNonNull(uploadId, "uploadId must not be null");
-        Long expectedSize = jdbcTemplate.queryForObject(
-                "SELECT expected_size_bytes FROM upload_sessions WHERE upload_id = ?",
-                Long.class,
-                uploadId);
-        if (expectedSize == null || expectedSize > maxInlineBytes) {
-            return false;
-        }
-        return verifySingleUpload(uploadId);
+        return verifySingleUploadInternal(uploadId, maxInlineBytes);
     }
 
     /**
@@ -182,16 +187,20 @@ public class MultipartVerificationWorker {
      */
     public boolean verifySingleUpload(UUID uploadId) {
         Objects.requireNonNull(uploadId, "uploadId must not be null");
+        return verifySingleUploadInternal(uploadId, null);
+    }
+
+    private boolean verifySingleUploadInternal(UUID uploadId, Long maxInlineBytes) {
         ObjectStoragePort storage = objectStorageProvider.getIfAvailable();
         if (storage == null) {
             return false;
         }
         recoverExpiredLeases();
-        ClaimedVerification task = claimNextJob(uploadId);
+        ClaimedVerification task = claimNextJob(uploadId, maxInlineBytes);
         if (task == null) {
             return false;
         }
-        executeClaimedVerification(storage, task);
+        executeClaimedVerification(storage, task, true);
         return true;
     }
 
@@ -200,15 +209,46 @@ public class MultipartVerificationWorker {
     }
 
     private ExecOutcome executeClaimedVerification(ObjectStoragePort storage, ClaimedVerification task) {
-        ReadVerificationResult check = verifyObjectStream(storage, task);
-        return switch (check.status()) {
-            case MATCH -> finalizeVerified(task, check.actualSha256Hex()) ? ExecOutcome.COMPLETED : ExecOutcome.FAILED;
-            case MISMATCH, INVALID_CONTENT -> {
-                failVerification(task, check.errorCode());
-                yield ExecOutcome.FAILED;
-            }
-            case TRANSIENT -> retryOrExhaust(task, check.errorCode()) ? ExecOutcome.FAILED : ExecOutcome.RETRIED;
-        };
+        return executeClaimedVerification(storage, task, false);
+    }
+
+    private ExecOutcome executeClaimedVerification(ObjectStoragePort storage,
+                                                   ClaimedVerification task,
+                                                   boolean inlineScanHandoff) {
+        boolean shouldSpool = (inlineScanHandoff && scanProperties.enabled())
+                || ContentTypeValidator.requiresDeepStreamValidation(task.displayName());
+        VerifiedObjectSpool spoolService = shouldSpool && verifiedObjectSpoolProvider != null
+                ? verifiedObjectSpoolProvider.getIfAvailable()
+                : null;
+        try (VerifiedObjectSpool.SpoolHandle spool = spoolService != null
+                ? spoolService.tryAllocate(task.expectedSizeBytes(), task.versionId(), task.objectKey())
+                : null) {
+            ReadVerificationResult check = verifyObjectStream(storage, task, spool);
+            return switch (check.status()) {
+                case MATCH -> {
+                    boolean finalized = finalizeVerified(task, check.actualSha256Hex());
+                    if (finalized && inlineScanHandoff && scanProperties.enabled()) {
+                        MalwareScanWorker scanWorker = malwareScanWorkerProvider != null
+                                ? malwareScanWorkerProvider.getIfAvailable()
+                                : null;
+                        if (scanWorker != null) {
+                            try {
+                                scanWorker.scanSingleVersionWithSpool(task.versionId(), spool);
+                            } catch (RuntimeException ex) {
+                                log.warn("Inline malware scan handoff deferred to worker (versionId={}, ex={})",
+                                        task.versionId(), ex.getClass().getSimpleName());
+                            }
+                        }
+                    }
+                    yield finalized ? ExecOutcome.COMPLETED : ExecOutcome.FAILED;
+                }
+                case MISMATCH, INVALID_CONTENT -> {
+                    failVerification(task, check.errorCode());
+                    yield ExecOutcome.FAILED;
+                }
+                case TRANSIENT -> retryOrExhaust(task, check.errorCode()) ? ExecOutcome.FAILED : ExecOutcome.RETRIED;
+            };
+        }
     }
 
     @Scheduled(fixedDelayString = "${app.multipart.verification-poll-interval-ms:5000}", initialDelay = 3_000)
@@ -255,7 +295,9 @@ public class MultipartVerificationWorker {
     private record ReadVerificationResult(CheckStatus status, String actualSha256Hex, String errorCode) {
     }
 
-    private ReadVerificationResult verifyObjectStream(ObjectStoragePort storage, ClaimedVerification task) {
+    private ReadVerificationResult verifyObjectStream(ObjectStoragePort storage,
+                                                      ClaimedVerification task,
+                                                      VerifiedObjectSpool.SpoolHandle spool) {
         StorageResult<ObjectStreamHandle> getRes = storage.getObject(task.objectKey());
         if (!getRes.isSuccess()) {
             if (getRes.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
@@ -279,7 +321,10 @@ public class MultipartVerificationWorker {
         boolean foundTextNull = false;
 
         try (ObjectStreamHandle handle = getRes.value();
-             InputStream in = handle.inputStream()) {
+             InputStream in = handle.inputStream();
+             java.io.OutputStream spoolOut = spool != null
+                     ? java.nio.file.Files.newOutputStream(spool.path())
+                     : null) {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 totalRead += read;
@@ -287,6 +332,9 @@ public class MultipartVerificationWorker {
                     return new ReadVerificationResult(CheckStatus.MISMATCH, null, "SIZE_MISMATCH_OVERSIZED");
                 }
                 sha256.update(buffer, 0, read);
+                if (spoolOut != null) {
+                    spoolOut.write(buffer, 0, read);
+                }
                 if (checkTextNulls && !foundTextNull && ContentTypeValidator.containsNullByte(buffer, read)) {
                     foundTextNull = true;
                 }
@@ -311,6 +359,10 @@ public class MultipartVerificationWorker {
             return new ReadVerificationResult(CheckStatus.MISMATCH, actualHex, "CHECKSUM_MISMATCH");
         }
 
+        if (spool != null) {
+            spool.markVerified(actualHex, totalRead);
+        }
+
         if (foundTextNull) {
             return new ReadVerificationResult(CheckStatus.INVALID_CONTENT, actualHex, "UNSUPPORTED_MEDIA_TYPE");
         }
@@ -324,22 +376,34 @@ public class MultipartVerificationWorker {
         }
 
         if (ContentTypeValidator.requiresDeepStreamValidation(task.displayName())) {
-            StorageResult<ObjectStreamHandle> deepGet = storage.getObject(task.objectKey());
-            if (!deepGet.isSuccess()) {
-                if (deepGet.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
-                    return new ReadVerificationResult(CheckStatus.MISMATCH, actualHex, "ASSEMBLED_OBJECT_MISSING");
+            if (spool != null && spool.matchesIdentity(task.versionId(), task.objectKey(), totalRead, actualHex)) {
+                try (InputStream deepIn = spool.openInputStream()) {
+                    ContentTypeValidator.validateStreamContent(task.displayName(), deepIn, true);
+                } catch (ApiException ex) {
+                    return new ReadVerificationResult(CheckStatus.INVALID_CONTENT, actualHex, ex.getErrorCode());
+                } catch (Exception ex) {
+                    log.warn("Transient spool error during deep validation (uploadId={}, ex={})",
+                            task.uploadId(), ex.getClass().getSimpleName());
+                    return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_STREAM_ERROR");
                 }
-                return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_GET_" + deepGet.outcome().name());
-            }
-            try (ObjectStreamHandle deepHandle = deepGet.value();
-                 InputStream deepIn = deepHandle.inputStream()) {
-                ContentTypeValidator.validateStreamContent(task.displayName(), deepIn, true);
-            } catch (ApiException ex) {
-                return new ReadVerificationResult(CheckStatus.INVALID_CONTENT, actualHex, ex.getErrorCode());
-            } catch (Exception ex) {
-                log.warn("Transient stream error during deep validation (uploadId={}, ex={})",
-                        task.uploadId(), ex.getClass().getSimpleName());
-                return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_STREAM_ERROR");
+            } else {
+                StorageResult<ObjectStreamHandle> deepGet = storage.getObject(task.objectKey());
+                if (!deepGet.isSuccess()) {
+                    if (deepGet.outcome() == StorageOutcome.CONFIRMED_ABSENT) {
+                        return new ReadVerificationResult(CheckStatus.MISMATCH, actualHex, "ASSEMBLED_OBJECT_MISSING");
+                    }
+                    return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_GET_" + deepGet.outcome().name());
+                }
+                try (ObjectStreamHandle deepHandle = deepGet.value();
+                     InputStream deepIn = deepHandle.inputStream()) {
+                    ContentTypeValidator.validateStreamContent(task.displayName(), deepIn, true);
+                } catch (ApiException ex) {
+                    return new ReadVerificationResult(CheckStatus.INVALID_CONTENT, actualHex, ex.getErrorCode());
+                } catch (Exception ex) {
+                    log.warn("Transient stream error during deep validation (uploadId={}, ex={})",
+                            task.uploadId(), ex.getClass().getSimpleName());
+                    return new ReadVerificationResult(CheckStatus.TRANSIENT, actualHex, "VERIFY_DEEP_STREAM_ERROR");
+                }
             }
         }
 
@@ -582,52 +646,86 @@ public class MultipartVerificationWorker {
     }
 
     private ClaimedVerification claimNextJob(UUID specificUploadId) {
+        return claimNextJob(specificUploadId, null);
+    }
+
+    private ClaimedVerification claimNextJob(UUID specificUploadId, Long maxInlineBytes) {
         return tx.execute(status -> {
             Instant now = nowMicros();
             Timestamp nowTs = Timestamp.from(now);
             Timestamp leaseTs = Timestamp.from(now.plus(properties.leaseDuration()));
 
-            List<UUID> jobIds;
-            if (specificUploadId != null) {
-                jobIds = jdbcTemplate.query("""
-                        SELECT job_id FROM background_jobs
-                        WHERE job_type = 'UPLOAD_VERIFICATION'
-                          AND target_type = 'UPLOAD_SESSION'
-                          AND target_id = ?
-                          AND job_state = 'PENDING'
-                          AND next_run_at <= ?
-                          AND attempts < max_attempts
-                        ORDER BY next_run_at ASC, job_id ASC
-                        LIMIT 1
-                        FOR UPDATE SKIP LOCKED
-                        """, (rs, i) -> rs.getObject(1, UUID.class), specificUploadId, nowTs);
+            List<Map<String, Object>> claimedRows;
+            if (specificUploadId != null && maxInlineBytes != null) {
+                claimedRows = jdbcTemplate.queryForList("""
+                        WITH picked AS (
+                            SELECT bj.job_id
+                            FROM background_jobs bj
+                            JOIN upload_sessions us ON us.upload_id = bj.target_id
+                            WHERE bj.job_type = 'UPLOAD_VERIFICATION'
+                              AND bj.target_type = 'UPLOAD_SESSION'
+                              AND bj.target_id = ?
+                              AND bj.job_state = 'PENDING'
+                              AND bj.next_run_at <= ?
+                              AND bj.attempts < bj.max_attempts
+                              AND us.expected_size_bytes <= ?
+                            ORDER BY bj.next_run_at ASC, bj.job_id ASC
+                            LIMIT 1
+                            FOR UPDATE OF bj SKIP LOCKED
+                        )
+                        UPDATE background_jobs bj
+                        SET job_state = 'CLAIMED', fencing_token = bj.fencing_token + 1,
+                            lease_expires_at = ?, attempts = bj.attempts + 1, updated_at = ?
+                        FROM picked
+                        WHERE bj.job_id = picked.job_id
+                        RETURNING bj.job_id, bj.target_id, bj.fencing_token, bj.attempts, bj.max_attempts
+                        """, specificUploadId, nowTs, maxInlineBytes, leaseTs, nowTs);
+            } else if (specificUploadId != null) {
+                claimedRows = jdbcTemplate.queryForList("""
+                        WITH picked AS (
+                            SELECT job_id FROM background_jobs
+                            WHERE job_type = 'UPLOAD_VERIFICATION'
+                              AND target_type = 'UPLOAD_SESSION'
+                              AND target_id = ?
+                              AND job_state = 'PENDING'
+                              AND next_run_at <= ?
+                              AND attempts < max_attempts
+                            ORDER BY next_run_at ASC, job_id ASC
+                            LIMIT 1
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        UPDATE background_jobs bj
+                        SET job_state = 'CLAIMED', fencing_token = bj.fencing_token + 1,
+                            lease_expires_at = ?, attempts = bj.attempts + 1, updated_at = ?
+                        FROM picked
+                        WHERE bj.job_id = picked.job_id
+                        RETURNING bj.job_id, bj.target_id, bj.fencing_token, bj.attempts, bj.max_attempts
+                        """, specificUploadId, nowTs, leaseTs, nowTs);
             } else {
-                jobIds = jdbcTemplate.query("""
-                        SELECT job_id FROM background_jobs
-                        WHERE job_type = 'UPLOAD_VERIFICATION'
-                          AND job_state = 'PENDING'
-                          AND next_run_at <= ?
-                          AND attempts < max_attempts
-                        ORDER BY next_run_at ASC, job_id ASC
-                        LIMIT 1
-                        FOR UPDATE SKIP LOCKED
-                        """, (rs, i) -> rs.getObject(1, UUID.class), nowTs);
+                claimedRows = jdbcTemplate.queryForList("""
+                        WITH picked AS (
+                            SELECT job_id FROM background_jobs
+                            WHERE job_type = 'UPLOAD_VERIFICATION'
+                              AND job_state = 'PENDING'
+                              AND next_run_at <= ?
+                              AND attempts < max_attempts
+                            ORDER BY next_run_at ASC, job_id ASC
+                            LIMIT 1
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        UPDATE background_jobs bj
+                        SET job_state = 'CLAIMED', fencing_token = bj.fencing_token + 1,
+                            lease_expires_at = ?, attempts = bj.attempts + 1, updated_at = ?
+                        FROM picked
+                        WHERE bj.job_id = picked.job_id
+                        RETURNING bj.job_id, bj.target_id, bj.fencing_token, bj.attempts, bj.max_attempts
+                        """, nowTs, leaseTs, nowTs);
             }
-            if (jobIds.isEmpty()) {
+            if (claimedRows.isEmpty()) {
                 return null;
             }
-            UUID jobId = jobIds.get(0);
-            jdbcTemplate.update("""
-                    UPDATE background_jobs
-                    SET job_state = 'CLAIMED', fencing_token = fencing_token + 1,
-                        lease_expires_at = ?, attempts = attempts + 1, updated_at = ?
-                    WHERE job_id = ?
-                    """, leaseTs, nowTs, jobId);
-
-            Map<String, Object> job = jdbcTemplate.queryForMap("""
-                    SELECT job_id, target_id, fencing_token, attempts, max_attempts
-                    FROM background_jobs WHERE job_id = ?
-                    """, jobId);
+            Map<String, Object> job = claimedRows.get(0);
+            UUID jobId = (UUID) job.get("job_id");
             UUID uploadId = (UUID) job.get("target_id");
             long jobToken = ((Number) job.get("fencing_token")).longValue();
             int attempts = ((Number) job.get("attempts")).intValue();

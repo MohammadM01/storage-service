@@ -13,6 +13,8 @@ import com.objectstorage.identity.UserSessionService;
 import com.objectstorage.navigation.NavigationService;
 import com.objectstorage.security.SecurityEventService;
 import com.objectstorage.sharing.ShareService;
+import com.objectstorage.upload.MalwareScanWorker;
+import com.objectstorage.upload.MalwareScanWorker.ScanBatchSummary;
 import com.objectstorage.upload.MultipartExpiryWorker;
 import com.objectstorage.upload.MultipartExpiryWorker.ExpirySweepSummary;
 import com.objectstorage.upload.MultipartVerificationWorker;
@@ -34,6 +36,7 @@ import java.util.Objects;
 public class CloudMaintenanceService {
 
     private final MultipartVerificationWorker verificationWorker;
+    private final MalwareScanWorker malwareScanWorker;
     private final MultipartExpiryWorker expiryWorker;
     private final ObjectCleanupWorker cleanupWorker;
     private final BulkOperationWorker bulkOperationWorker;
@@ -50,6 +53,7 @@ public class CloudMaintenanceService {
     private final Clock clock;
 
     CloudMaintenanceService(MultipartVerificationWorker verificationWorker,
+                            MalwareScanWorker malwareScanWorker,
                             MultipartExpiryWorker expiryWorker,
                             ObjectCleanupWorker cleanupWorker,
                             BulkOperationWorker bulkOperationWorker,
@@ -65,6 +69,7 @@ public class CloudMaintenanceService {
                             JdbcTemplate jdbcTemplate,
                             Clock clock) {
         this.verificationWorker = Objects.requireNonNull(verificationWorker);
+        this.malwareScanWorker = Objects.requireNonNull(malwareScanWorker);
         this.expiryWorker = Objects.requireNonNull(expiryWorker);
         this.cleanupWorker = Objects.requireNonNull(cleanupWorker);
         this.bulkOperationWorker = Objects.requireNonNull(bulkOperationWorker);
@@ -84,6 +89,7 @@ public class CloudMaintenanceService {
     public record MaintenanceReport(
             Instant executedAt,
             VerificationSummary verifications,
+            ScanBatchSummary malwareScans,
             ExpirySweepSummary multipartExpiry,
             int expiredTrashTransitioned,
             CleanupRunSummary objectCleanup,
@@ -106,6 +112,7 @@ public class CloudMaintenanceService {
     public MaintenanceReport runAll() {
         Instant now = clock.instant();
         VerificationSummary verifications = verificationWorker.runVerificationBatch();
+        ScanBatchSummary malwareScans = malwareScanWorker.runScanBatch();
         ExpirySweepSummary expiry = expiryWorker.runExpirySweep();
         int trashTransitioned = cleanupWorker.sweepExpiredTrash();
         CleanupRunSummary cleanup = cleanupWorker.runCleanupBatch();
@@ -129,7 +136,7 @@ public class CloudMaintenanceService {
         int expiredRecentDeleted = navigationService.cleanupExpiredRecentAccessBatch();
         int expiredShareRedemptionsDeleted = shareService.cleanupOldRedemptionsBatch();
         return new MaintenanceReport(
-                now, verifications, expiry, trashTransitioned, cleanup,
+                now, verifications, malwareScans, expiry, trashTransitioned, cleanup,
                 sessionsDeleted, verificationTokensDeleted, passwordResetTokensDeleted,
                 mfaRecordsDeleted, sessionCleanup.deletedUserSessions(), sessionCleanup.deletedLoginHistory(),
                 rateLimitDeleted, outboxSummary.sent(),

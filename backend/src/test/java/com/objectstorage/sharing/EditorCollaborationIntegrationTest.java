@@ -262,7 +262,8 @@ class EditorCollaborationIntegrationTest {
         HttpResponse<String> res = uploadSharedSimple(editor, folderId, "too-big.txt", big, "KEEP_BOTH");
         assertEquals(409, res.statusCode(), res.body());
         assertTrue(res.body().contains("SHARED_STORAGE_FULL"), res.body());
-        assertFalse(res.body().contains("50"), "Must not leak exact owner quota byte cap");
+        String detail = objectMapper.readTree(res.body()).get("detail").asString();
+        assertFalse(detail.contains("50"), "Must not leak exact owner quota byte cap in detail: " + detail);
         assertEquals(0L, activeBytes(owner.userId));
         assertEquals(0L, reservedBytes(owner.userId));
     }

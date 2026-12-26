@@ -1,0 +1,184 @@
+# ==============================================================================
+# OBSTRIX — External Cloud Production Compose (Neon PostgreSQL + Backblaze B2)
+# Runs ONLY:
+#   - nginx   (unprivileged HTTPS SPA + streaming /api proxy)
+#   - backend (Spring Boot 4 / Java 21, profile: cloud,prod, non-root UID 10001)
+#   - clamav  (private ClamAV 1.5.5 + FreshClam persistent DB; NEVER exposed publicly)
+#
+# External dependencies: Neon PostgreSQL (TLS verify-full), Private Backblaze B2, TLS SMTP.
+# No local PostgreSQL, SeaweedFS, or Mailpit.
+#
+# Usage:
+#   docker compose -f compose.prod.yaml --env-file .env.prod up -d --build
+# ==============================================================================
+
+name: obstrix-prod
+
+services:
+  clamav:
+    image: clamav/clamav:1.5.5-debian-unprivileged
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 2g
+    environment:
+      CLAMAV_NO_CLAMD: "false"
+      CLAMAV_NO_FRESHCLAMD: "false"
+      FRESHCLAM_CHECKS: ${FRESHCLAM_CHECKS:-12}
+      CLAMD_CONF_TCPSocket: "3310"
+      CLAMD_CONF_TCPAddr: "0.0.0.0"
+      CLAMD_CONF_StreamMaxLength: "1100M"
+      CLAMD_CONF_MaxFileSize: "1100M"
+      CLAMD_CONF_MaxScanSize: "1200M"
+      CLAMD_CONF_MaxRecursion: "16"
+      CLAMD_CONF_MaxFiles: "10000"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_ReadTimeout: "300"
+      CLAMD_CONF_CommandReadTimeout: "30"
+    volumes:
+      - obstrix_prod_clamav_data:/var/lib/clamav
+    networks:
+      - obstrix_prod_internal
+      - obstrix_prod_egress
+    healthcheck:
+      test: ["CMD-SHELL", "clamdscan --config-file=/run/clamav/clamd.conf --ping=1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: obstrix-backend:prod
+    restart: unless-stopped
+    stop_grace_period: 35s
+    mem_limit: 1024m
+    depends_on:
+      clamav:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: cloud,prod
+      SERVER_PORT: 8080
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-30s}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=65.0 -XX:InitialRAMPercentage=25.0 -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom}
+      DB_URL: ${DB_URL:?Set DB_URL in .env.prod}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in .env.prod}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.prod}
+      DB_SSLMODE: ${DB_SSLMODE:-verify-full}
+      DB_CHANNEL_BINDING: ${DB_CHANNEL_BINDING:-require}
+      DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-8}
+      DB_POOL_MIN_IDLE: ${DB_POOL_MIN_IDLE:-0}
+      FLYWAY_ENABLED: "false"
+      STORAGE_S3_ENABLED: "true"
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set S3_ENDPOINT in .env.prod}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:?Set S3_PUBLIC_ENDPOINT in .env.prod}
+      S3_REGION: ${S3_REGION:?Set S3_REGION in .env.prod}
+      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET in .env.prod}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env.prod}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env.prod}
+      S3_PATH_STYLE_ACCESS: ${S3_PATH_STYLE_ACCESS:-false}
+      S3_CHECKSUM_WHEN_REQUIRED: ${S3_CHECKSUM_WHEN_REQUIRED:-true}
+      S3_SEND_SHA256_CHECKSUM_HEADERS: ${S3_SEND_SHA256_CHECKSUM_HEADERS:-false}
+      S3_VERSION_AWARE_DELETION: ${S3_VERSION_AWARE_DELETION:-true}
+      S3_AUTO_CONFIGURE_CORS: "false"
+      S3_CORS_ALLOWED_ORIGINS: ${S3_CORS_ALLOWED_ORIGINS:?Set S3_CORS_ALLOWED_ORIGINS in .env.prod}
+      DIRECT_DOWNLOADS_ENABLED: "true"
+      DIRECT_UPLOADS_ENABLED: "true"
+      DIRECT_ONLY_TRANSFERS: "true"
+      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:?Set APP_PUBLIC_BASE_URL in .env.prod}
+      SESSION_COOKIE_SECURE: "true"
+      FORWARD_HEADERS_STRATEGY: ${FORWARD_HEADERS_STRATEGY:-framework}
+      SESSION_TRUSTED_PROXIES: ${SESSION_TRUSTED_PROXIES:?Set SESSION_TRUSTED_PROXIES in .env.prod}
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
+      REGISTRATION_APPROVAL_REQUIRED: ${REGISTRATION_APPROVAL_REQUIRED:-true}
+      REGISTRATION_MAX_PENDING_ACCOUNTS: ${REGISTRATION_MAX_PENDING_ACCOUNTS:-500}
+      DEFAULT_USER_QUOTA_BYTES: ${DEFAULT_USER_QUOTA_BYTES:-104857600}
+      PLATFORM_STORAGE_BUDGET_BYTES: ${PLATFORM_STORAGE_BUDGET_BYTES:-7516192768}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-}
+      MFA_ENABLED: "true"
+      MFA_ENCRYPTION_KEY_ID: ${MFA_ENCRYPTION_KEY_ID:?Set MFA_ENCRYPTION_KEY_ID in .env.prod}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?Set MFA_ENCRYPTION_KEY in .env.prod}
+      MFA_PREVIOUS_KEYS: ${MFA_PREVIOUS_KEYS:-}
+      RATE_LIMIT_STORE: postgres
+      RATE_LIMIT_HMAC_SECRET: ${RATE_LIMIT_HMAC_SECRET:?Set RATE_LIMIT_HMAC_SECRET in .env.prod}
+      CRON_SECRET: ${CRON_SECRET:-}
+      EMAIL_VERIFICATION_REQUIRED: "true"
+      EMAIL_VERIFICATION_ENABLED: "true"
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:?Set EMAIL_FROM_ADDRESS in .env.prod}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-OBSTRIX}
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST in .env.prod}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:?Set SMTP_USERNAME in .env.prod}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP_PASSWORD in .env.prod}
+      SMTP_AUTH: "true"
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      MALWARE_SCAN_ENABLED: "true"
+      MALWARE_SCAN_WORKER_ENABLED: ${MALWARE_SCAN_WORKER_ENABLED:-true}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      CLAMAV_MAX_SIGNATURE_AGE_HOURS: ${CLAMAV_MAX_SIGNATURE_AGE_HOURS:-72}
+      CLEANUP_WORKER_ENABLED: ${CLEANUP_WORKER_ENABLED:-true}
+      BULK_WORKER_ENABLED: ${BULK_WORKER_ENABLED:-true}
+      MULTIPART_WORKER_ENABLED: ${MULTIPART_WORKER_ENABLED:-true}
+      SECURITY_MONITORING_WORKER_ENABLED: ${SECURITY_MONITORING_WORKER_ENABLED:-true}
+      RATE_LIMIT_CLEANUP_ENABLED: ${RATE_LIMIT_CLEANUP_ENABLED:-true}
+      SHARE_REDEMPTION_CLEANUP_ENABLED: ${SHARE_REDEMPTION_CLEANUP_ENABLED:-true}
+      SESSION_CLEANUP_CRON: ${SESSION_CLEANUP_CRON:-0 */15 * * * *}
+      DEMO_MODE_ENABLED: "false"
+    networks:
+      - obstrix_prod_internal
+      - obstrix_prod_egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+
+  nginx:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: obstrix-frontend:prod
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 128m
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NGINX_ENVSUBST_FILTER: "^(BACKEND_|S3_|OBSTRIX_)"
+      BACKEND_UPSTREAM: http://backend:8080
+      S3_PUBLIC_ORIGIN: ${S3_PUBLIC_ENDPOINT:?Set S3_PUBLIC_ENDPOINT in .env.prod}
+      OBSTRIX_HTTP_PORT: 8080
+      OBSTRIX_HTTPS_PORT: 8443
+      OBSTRIX_APP_DOMAIN: ${OBSTRIX_APP_DOMAIN:?Set OBSTRIX_APP_DOMAIN in .env.prod}
+      OBSTRIX_S3_DOMAIN: ${OBSTRIX_APP_DOMAIN:?Set OBSTRIX_APP_DOMAIN in .env.prod}
+      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET in .env.prod}
+      SEAWEEDFS_UPSTREAM: http://127.0.0.1:9
+    volumes:
+      - ./infra/nginx/https.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_DIR:?Set TLS_CERT_DIR in .env.prod}:/etc/nginx/certs:ro
+    ports:
+      - "0.0.0.0:80:8080"
+      - "0.0.0.0:443:8443"
+    networks:
+      - obstrix_prod_internal
+      - obstrix_prod_egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q '^ok$'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  obstrix_prod_clamav_data:
+
+networks:
+  obstrix_prod_internal:
+    driver: bridge
+    internal: true
+  obstrix_prod_egress:
+    driver: bridge
